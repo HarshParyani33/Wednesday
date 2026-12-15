@@ -38,6 +38,7 @@ impl Priority {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TaskStatus {
     Inbox,
@@ -48,6 +49,7 @@ pub enum TaskStatus {
     Blocked,
 }
 
+#[allow(dead_code)]
 impl TaskStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -61,6 +63,7 @@ impl TaskStatus {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ScheduleBucket {
     MustDo,
@@ -68,6 +71,7 @@ pub enum ScheduleBucket {
     IfIHaveEnergy,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EnergyLevel {
     Low,

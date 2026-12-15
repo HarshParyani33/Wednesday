@@ -215,7 +215,12 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_task_priority(&self, task_id: &str, priority: &str, reason: &str) -> AppResult<()> {
+    pub fn update_task_priority(
+        &self,
+        task_id: &str,
+        priority: &str,
+        reason: &str,
+    ) -> AppResult<()> {
         let now = Utc::now().to_rfc3339();
         let mut conn = self
             .conn

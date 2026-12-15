@@ -99,7 +99,7 @@ pub fn recommend_next_task<'a>(
         .filter(|t| {
             t.depends_on_task_id
                 .as_deref()
-                .map_or(true, |dep| completed_ids.contains(dep))
+                .is_none_or(|dep| completed_ids.contains(dep))
         })
         .max_by_key(|t| score_task(t, available_minutes, energy, now))
 }

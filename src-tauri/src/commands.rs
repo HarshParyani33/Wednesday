@@ -157,3 +157,23 @@ pub fn create_backup(state: State<'_, AppState>) -> AppResult<String> {
     state.db.backup_to_path(&backup_path)?;
     Ok(backup_path.to_string_lossy().to_string())
 }
+
+#[tauri::command]
+pub fn schedule_windows_reminder(
+    reminder_id: String,
+    local_date: String,
+    local_time: String,
+) -> AppResult<()> {
+    let exe = std::env::current_exe()?;
+    windows::register_scheduled_reminder(
+        &reminder_id,
+        &exe.to_string_lossy(),
+        &local_date,
+        &local_time,
+    )
+}
+
+#[tauri::command]
+pub fn cancel_windows_reminder(reminder_id: String) -> AppResult<()> {
+    windows::cancel_scheduled_reminder(&reminder_id)
+}

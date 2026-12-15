@@ -10,9 +10,7 @@ pub struct MemorySnapshot {
 
 #[cfg(windows)]
 pub fn read_memory_snapshot() -> MemorySnapshot {
-    use windows::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
-    };
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows::Win32::System::Threading::GetCurrentProcess;
 
@@ -122,18 +120,8 @@ pub fn register_scheduled_reminder(
     let command = format!("\"{exe_path}\" --notify {reminder_id}");
     let output = std::process::Command::new("schtasks")
         .args([
-            "/Create",
-            "/F",
-            "/SC",
-            "ONCE",
-            "/TN",
-            &task_name,
-            "/TR",
-            &command,
-            "/SD",
-            local_date,
-            "/ST",
-            local_time,
+            "/Create", "/F", "/SC", "ONCE", "/TN", &task_name, "/TR", &command, "/SD", local_date,
+            "/ST", local_time,
         ])
         .output()?;
 
@@ -172,7 +160,9 @@ pub fn show_native_notification(title: &str, body: &str) -> AppResult<()> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Windows(format!("Toast notification failed: {stderr}")));
+        return Err(AppError::Windows(format!(
+            "Toast notification failed: {stderr}"
+        )));
     }
     Ok(())
 }

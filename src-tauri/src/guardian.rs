@@ -35,6 +35,7 @@ impl ResourceGuardian {
         }
     }
 
+    #[allow(dead_code)]
     pub fn state(&self) -> GuardianState {
         self.current_state.clone()
     }

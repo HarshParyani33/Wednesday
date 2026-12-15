@@ -99,6 +99,8 @@ pub fn run() {
             commands::get_system_telemetry,
             commands::set_gaming_mode,
             commands::create_backup,
+            commands::schedule_windows_reminder,
+            commands::cancel_windows_reminder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running STEPWISE");
