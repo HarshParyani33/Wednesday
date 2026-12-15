@@ -1,0 +1,204 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Priority {
+    Low,
+    Medium,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Urgent => "Urgent",
+        }
+    }
+
+    pub fn from_str_checked(value: &str) -> Option<Self> {
+        match value {
+            "Low" => Some(Self::Low),
+            "Medium" => Some(Self::Medium),
+            "High" => Some(Self::High),
+            "Urgent" => Some(Self::Urgent),
+            _ => None,
+        }
+    }
+
+    pub fn weight(&self) -> u8 {
+        match self {
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+            Self::Urgent => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TaskStatus {
+    Inbox,
+    Planned,
+    InProgress,
+    Completed,
+    Archived,
+    Blocked,
+}
+
+impl TaskStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Inbox => "Inbox",
+            Self::Planned => "Planned",
+            Self::InProgress => "InProgress",
+            Self::Completed => "Completed",
+            Self::Archived => "Archived",
+            Self::Blocked => "Blocked",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ScheduleBucket {
+    MustDo,
+    WouldLikeToDo,
+    IfIHaveEnergy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum EnergyLevel {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subtask {
+    pub id: String,
+    pub task_id: String,
+    pub title: String,
+    pub completed: bool,
+    pub sort_order: i32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub instructions: String,
+    pub category_id: Option<String>,
+    pub priority: String,
+    pub status: String,
+    pub schedule_bucket: Option<String>,
+    pub deadline: Option<String>,
+    pub planned_date: Option<String>,
+    pub estimated_minutes: Option<i32>,
+    pub energy_requirement: String,
+    pub notes: String,
+    pub postponement_count: i32,
+    pub depends_on_task_id: Option<String>,
+    pub time_spent_minutes: i32,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub subtasks: Vec<Subtask>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskInput {
+    pub title: String,
+    pub description: Option<String>,
+    pub instructions: Option<String>,
+    pub priority: Option<String>,
+    pub status: Option<String>,
+    pub schedule_bucket: Option<String>,
+    pub deadline: Option<String>,
+    pub planned_date: Option<String>,
+    pub estimated_minutes: Option<i32>,
+    pub energy_requirement: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrioritySuggestion {
+    pub id: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub current_priority: String,
+    pub suggested_priority: String,
+    pub explanation: String,
+    pub supporting_conditions: Vec<String>,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Goal {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub target_date: Option<String>,
+    pub archived: bool,
+    pub task_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reminder {
+    pub id: String,
+    pub task_id: Option<String>,
+    pub title: String,
+    pub kind: String,
+    pub trigger_at: String,
+    pub recurrence_rule: Option<String>,
+    pub snoozed_until: Option<String>,
+    pub status: String,
+    pub last_fired_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reflection {
+    pub id: String,
+    pub week_start: String,
+    pub accomplished: String,
+    pub difficult: String,
+    pub postponed: String,
+    pub worked: String,
+    pub improve: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum GuardianState {
+    Normal,
+    LowMemory,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemTelemetry {
+    pub available_ram_mb: u64,
+    pub total_ram_mb: u64,
+    pub memory_load_percent: u32,
+    pub process_working_set_mb: f64,
+    pub process_private_mb: f64,
+    pub guardian_state: GuardianState,
+    pub gaming_mode_active: bool,
+    pub detected_game_process: Option<String>,
+}
