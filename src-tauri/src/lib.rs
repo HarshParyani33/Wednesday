@@ -19,23 +19,43 @@ use commands::{collect_telemetry_snapshot, reconcile_all_reminders, AppState};
 use db::Database;
 use guardian::ResourceGuardian;
 
-/// Single canonical database directory shared by both the main app and `--notify` headless mode.
+/// Canonical database directory shared by both the main app and `--notify` headless mode.
+/// Preserves backward compatibility with legacy `STEPWISE_DATA_DIR` and `%LOCALAPPDATA%\STEPWISE\stepwise.db`.
 pub fn canonical_data_dir() -> std::path::PathBuf {
-    if let Some(custom) = std::env::var_os("STEPWISE_DATA_DIR") {
+    if let Some(custom) = std::env::var_os("WEDNESDAY_DATA_DIR") {
         return std::path::PathBuf::from(custom);
     }
-    std::env::var_os("LOCALAPPDATA")
+    if let Some(legacy_custom) = std::env::var_os("STEPWISE_DATA_DIR") {
+        return std::path::PathBuf::from(legacy_custom);
+    }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("STEPWISE")
+        .unwrap_or_else(std::env::temp_dir);
+    let wednesday_dir = local_app_data.join("Wednesday");
+    let wednesday_db = wednesday_dir.join("wednesday.db");
+    let legacy_db = local_app_data.join("STEPWISE").join("stepwise.db");
+    if !wednesday_db.exists() && legacy_db.exists() {
+        let _ = std::fs::create_dir_all(&wednesday_dir);
+        let _ = std::fs::copy(&legacy_db, &wednesday_db);
+    }
+    wednesday_dir
+}
+
+fn db_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    let preferred = data_dir.join("wednesday.db");
+    let legacy = data_dir.join("stepwise.db");
+    if !preferred.exists() && legacy.exists() {
+        return legacy;
+    }
+    preferred
 }
 
 pub fn run_notify_mode(reminder_id: &str) {
     let data_dir = canonical_data_dir();
-    let db_path = data_dir.join("stepwise.db");
+    let db_path = db_file_path(&data_dir);
     if let Ok(db) = Database::open(&db_path) {
         if let Ok(Some(reminder)) = db.fire_reminder_if_due(reminder_id) {
-            let _ = windows::show_native_notification("STEPWISE Reminder", &reminder.title);
+            let _ = windows::show_native_notification("Wednesday Reminder", &reminder.title);
             if reminder.kind == "Recurring" {
                 if let (Ok(exe), Some((sd, st))) = (
                     std::env::current_exe(),
@@ -66,7 +86,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let app_data_dir = canonical_data_dir();
-            let db_path = app_data_dir.join("stepwise.db");
+            let db_path = db_file_path(&app_data_dir);
             let db = Database::open(&db_path)?;
             let guardian_settings = db.get_guardian_settings().unwrap_or_default();
             reconcile_all_reminders(&db);
@@ -78,7 +98,7 @@ pub fn run() {
                 app_data_dir,
             });
 
-            let show_item = MenuItem::with_id(app, "show", "Show STEPWISE", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Show Wednesday", true, None::<&str>)?;
             let gaming_item =
                 MenuItem::with_id(app, "gaming", "Toggle Gaming Mode", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -206,9 +226,11 @@ pub fn run() {
             commands::update_guardian_settings,
             commands::set_gaming_mode,
             commands::create_backup,
+            commands::list_backups,
+            commands::restore_backup,
             commands::export_tasks_json,
             commands::export_tasks_csv,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running STEPWISE");
+        .expect("error while running Wednesday");
 }

@@ -109,43 +109,151 @@ pub fn detect_running_game(_known_processes: &[&str]) -> Option<String> {
     None
 }
 
-/// Registers a Windows Task Scheduler one-time reminder that runs `stepwise.exe --notify <id>`.
+pub trait ReminderScheduler: Send + Sync {
+    fn register(
+        &self,
+        reminder_id: &str,
+        exe_path: &str,
+        local_date: &str,
+        local_time: &str,
+    ) -> AppResult<()>;
+    fn cancel(&self, reminder_id: &str) -> AppResult<()>;
+}
+
+pub struct WindowsReminderScheduler;
+
+impl ReminderScheduler for WindowsReminderScheduler {
+    fn register(
+        &self,
+        reminder_id: &str,
+        exe_path: &str,
+        local_date: &str,
+        local_time: &str,
+    ) -> AppResult<()> {
+        register_scheduled_reminder(reminder_id, exe_path, local_date, local_time)
+    }
+
+    fn cancel(&self, reminder_id: &str) -> AppResult<()> {
+        cancel_scheduled_reminder(reminder_id)
+    }
+}
+
+/// Registers a Windows Task Scheduler one-time reminder using `/XML` (locale-independent ISO-8601 `StartBoundary`).
 pub fn register_scheduled_reminder(
     reminder_id: &str,
     exe_path: &str,
-    local_date: &str,
-    local_time: &str,
+    local_iso_boundary: &str,
+    _unused_time: &str,
 ) -> AppResult<()> {
-    let task_name = format!("STEPWISE_Reminder_{reminder_id}");
-    let command = format!("\"{exe_path}\" --notify {reminder_id}");
+    // Clean up any legacy STEPWISE task name to avoid duplicates across upgrades.
+    let legacy_name = format!("STEPWISE_Reminder_{reminder_id}");
+    let _ = std::process::Command::new("schtasks")
+        .args(["/Delete", "/F", "/TN", &legacy_name])
+        .output();
+
+    let task_name = format!("Wednesday_Reminder_{reminder_id}");
+    let escaped_exe = xml_escape(exe_path);
+    let escaped_id = xml_escape(reminder_id);
+    let escaped_boundary = xml_escape(local_iso_boundary);
+
+    let xml_content = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+         <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+           <Triggers>\r\n\
+             <TimeTrigger>\r\n\
+               <StartBoundary>{escaped_boundary}</StartBoundary>\r\n\
+               <Enabled>true</Enabled>\r\n\
+             </TimeTrigger>\r\n\
+           </Triggers>\r\n\
+           <Settings>\r\n\
+             <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+             <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+             <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+             <StartWhenAvailable>true</StartWhenAvailable>\r\n\
+             <WakeToRun>false</WakeToRun>\r\n\
+             <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\r\n\
+             <Enabled>true</Enabled>\r\n\
+           </Settings>\r\n\
+           <Actions Context=\"Author\">\r\n\
+             <Exec>\r\n\
+               <Command>{escaped_exe}</Command>\r\n\
+               <Arguments>--notify {escaped_id}</Arguments>\r\n\
+             </Exec>\r\n\
+           </Actions>\r\n\
+         </Task>\r\n"
+    );
+
+    let xml_path = std::env::temp_dir().join(format!("wednesday_task_{reminder_id}.xml"));
+    let mut utf16_bytes = Vec::with_capacity(2 + xml_content.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in xml_content.encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(&xml_path, utf16_bytes)?;
+
     let output = std::process::Command::new("schtasks")
         .args([
-            "/Create", "/F", "/SC", "ONCE", "/TN", &task_name, "/TR", &command, "/SD", local_date,
-            "/ST", local_time,
+            "/Create",
+            "/F",
+            "/TN",
+            &task_name,
+            "/XML",
+            &xml_path.to_string_lossy(),
         ])
-        .output()?;
+        .output();
+
+    let _ = std::fs::remove_file(&xml_path);
+    let output = output?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Windows(format!("schtasks failed: {stderr}")));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(AppError::Windows(format!(
+            "schtasks failed: {} {}",
+            stderr.trim(),
+            stdout.trim()
+        )));
     }
     Ok(())
 }
 
+fn xml_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 pub fn cancel_scheduled_reminder(reminder_id: &str) -> AppResult<()> {
-    let task_name = format!("STEPWISE_Reminder_{reminder_id}");
-    let _ = std::process::Command::new("schtasks")
-        .args(["/Delete", "/F", "/TN", &task_name])
-        .output()?;
+    for prefix in ["Wednesday_Reminder_", "STEPWISE_Reminder_"] {
+        let task_name = format!("{prefix}{reminder_id}");
+        let output = std::process::Command::new("schtasks")
+            .args(["/Delete", "/F", "/TN", &task_name])
+            .output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+            let not_found = stderr.contains("cannot find")
+                || stderr.contains("does not exist")
+                || stderr.contains("not found");
+            if !not_found {
+                return Err(AppError::Windows(format!(
+                    "Failed to cancel scheduled task {task_name}: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
-/// Converts a UTC RFC3339 timestamp to local `(MM/DD/YYYY, HH:MM)` for `schtasks.exe`.
+/// Converts a UTC RFC3339 timestamp to `(YYYY-MM-DDTHH:MM:SS, HH:MM)` in local time for `schtasks /XML`.
 pub fn format_trigger_for_schtasks(trigger_at_utc: &str) -> Option<(String, String)> {
     let dt = chrono::DateTime::parse_from_rfc3339(trigger_at_utc).ok()?;
     let local = dt.with_timezone(&chrono::Local);
     Some((
-        local.format("%m/%d/%Y").to_string(),
+        local.format("%Y-%m-%dT%H:%M:%S").to_string(),
         local.format("%H:%M").to_string(),
     ))
 }
@@ -161,7 +269,7 @@ pub fn show_native_notification(title: &str, body: &str) -> AppResult<()> {
          $texts.Item(0).AppendChild($xml.CreateTextNode('{safe_title}')) | Out-Null; \
          $texts.Item(1).AppendChild($xml.CreateTextNode('{safe_body}')) | Out-Null; \
          $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('STEPWISE').Show($toast)"
+         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Wednesday').Show($toast)"
     );
 
     let output = std::process::Command::new("powershell")
@@ -175,4 +283,22 @@ pub fn show_native_notification(title: &str, body: &str) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_task_scheduler_registers_and_cancels_xml_task() {
+        let id = format!("test_{}", uuid::Uuid::new_v4());
+        let (boundary, hm) =
+            format_trigger_for_schtasks("2099-12-31T23:59:00Z").expect("valid trigger");
+        let exe = std::env::current_exe()
+            .expect("current exe")
+            .to_string_lossy()
+            .to_string();
+        register_scheduled_reminder(&id, &exe, &boundary, &hm).expect("register schtasks");
+        cancel_scheduled_reminder(&id).expect("cancel schtasks");
+    }
 }

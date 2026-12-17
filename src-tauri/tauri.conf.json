@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "STEPWISE",
+  "productName": "Wednesday",
   "version": "0.1.0",
-  "identifier": "com.wednesday.stepwise",
+  "identifier": "com.wednesday.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "STEPWISE",
+        "title": "Wednesday",
         "width": 1060,
         "height": 720,
         "minWidth": 360,

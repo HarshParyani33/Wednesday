@@ -1,12 +1,12 @@
 [package]
-name = "stepwise"
+name = "wednesday"
 version = "0.1.0"
-description = "STEPWISE — Lightweight, offline-first Windows desktop productivity companion"
+description = "Wednesday — Lightweight, offline-first Windows desktop productivity companion"
 authors = ["Harsh Paryani"]
 edition = "2021"
 
 [lib]
-name = "stepwise_lib"
+name = "wednesday_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

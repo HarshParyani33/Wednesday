@@ -75,3 +75,21 @@
 - **Decision:** Standardize all workspace documentation references on `Readme.md` and `SystemRequirements.md` (matching the preserved user-provided filenames on disk).
 - **Reasoning:** Avoids renaming protected source-of-truth files while keeping cross-references consistent.
 - **Status:** Accepted.
+
+---
+
+## ADR-008: Official Product Branding (`Wednesday`) with Non-Destructive Legacy Migration
+- **Date:** 2026-12-17
+- **Context:** The application was initially scaffolded under the working name `STEPWISE` (`%LOCALAPPDATA%\STEPWISE\stepwise.db`, `STEPWISE_Reminder_*`), while the official product name is **Wednesday**.
+- **Decision:** Rebrand all UI, window titles, tray menu, toast notifications, Cargo/npm/Tauri metadata, and new database/task paths to **Wednesday** (`%LOCALAPPDATA%\Wednesday\wednesday.db`, `Wednesday_Reminder_*`), while preserving `STEPWISE_DATA_DIR`, one-time non-destructive copy from `%LOCALAPPDATA%\STEPWISE\stepwise.db`, and cleanup of legacy `STEPWISE_Reminder_*` tasks.
+- **Consequences:** Existing users keep all data and reminders without manual steps; new installations use `Wednesday` paths.
+- **Status:** Accepted.
+
+---
+
+## ADR-009: Upgrade Direct Dependency `zod` to `^4.6.7`
+- **Date:** 2026-12-17
+- **Context:** `npm audit --omit=dev` reported high-severity advisory `GHSA-mrhx-c7xc-m3w5` on `zod <4.6.6` (no patched `3.x` release exists).
+- **Decision:** Upgrade direct dependency `zod` from `^3.24.1` to `^4.6.7`.
+- **Consequences:** Resolves the only production vulnerability (`npm audit --omit=dev` → 0 vulnerabilities) with full schema compatibility.
+- **Status:** Accepted.

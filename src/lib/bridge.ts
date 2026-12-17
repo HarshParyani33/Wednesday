@@ -1,17 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type {
-  CreateReminderInput,
-  CreateTaskInput,
-  Goal,
-  GuardianSettings,
-  Reflection,
-  Reminder,
-  ScheduleBucket,
-  Subtask,
-  SystemTelemetry,
-  Task,
-  TaskStatus,
+import {
+  CreateReminderInputSchema,
+  type CreateReminderInput,
+  type CreateTaskInput,
+  type Goal,
+  type GuardianSettings,
+  type Reflection,
+  type Reminder,
+  type ScheduleBucket,
+  type Subtask,
+  type SystemTelemetry,
+  type Task,
+  type TaskStatus,
 } from '../types/stepwise';
 
 export function isTauriRuntime(): boolean {
@@ -321,17 +322,18 @@ export const StepwiseBridge = {
   },
 
   async createReminder(input: CreateReminderInput): Promise<Reminder> {
+    const validated = CreateReminderInputSchema.parse(input);
     if (isTauriRuntime()) {
-      return invoke<Reminder>('create_reminder', { input });
+      return invoke<Reminder>('create_reminder', { input: validated });
     }
     const now = new Date().toISOString();
     const reminder: Reminder = {
       id: crypto.randomUUID(),
-      taskId: input.taskId,
-      title: input.title.trim(),
-      kind: input.kind,
-      triggerAt: input.triggerAt,
-      recurrenceRule: input.recurrenceRule,
+      taskId: validated.taskId,
+      title: validated.title.trim(),
+      kind: validated.kind,
+      triggerAt: validated.triggerAt,
+      recurrenceRule: validated.recurrenceRule,
       snoozedUntil: null,
       status: 'Scheduled',
       lastFiredAt: null,
@@ -422,6 +424,25 @@ export const StepwiseBridge = {
       return invoke<string>('create_backup');
     }
     return JSON.stringify(loadLocalData(), null, 2);
+  },
+
+  async listBackups(): Promise<string[]> {
+    if (isTauriRuntime()) {
+      return invoke<string[]>('list_backups');
+    }
+    return [];
+  },
+
+  async restoreBackup(backupPath: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('restore_backup', { backupPath });
+    }
+    const parsed = JSON.parse(backupPath) as PersistedLocalData;
+    if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.reminders)) {
+      throw new Error('Invalid Wednesday backup JSON');
+    }
+    saveLocalData(parsed);
+    return 'browser-local-storage';
   },
 
   async exportTasksJson(): Promise<string> {

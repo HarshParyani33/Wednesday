@@ -6,13 +6,13 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::backlog::{evaluate_backlog_suggestions, recommend_next_task};
 use crate::db::Database;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::guardian::ResourceGuardian;
 use crate::models::{
     CreateReminderInput, CreateTaskInput, Goal, GuardianSettings, GuardianState,
     PrioritySuggestion, Reflection, Reminder, Subtask, SystemTelemetry, Task,
 };
-use crate::windows;
+use crate::windows::{self, ReminderScheduler, WindowsReminderScheduler};
 
 pub struct AppState {
     pub db: Database,
@@ -25,16 +25,86 @@ pub const KNOWN_GAME_PROCESSES: &[&str] =
     &["VALORANT-Win64-Shipping.exe", "cs2.exe", "eldenring.exe"];
 
 pub fn reconcile_all_reminders(db: &Database) {
-    if let (Ok(exe), Ok(reminders)) = (std::env::current_exe(), db.list_reminders()) {
-        let exe_str = exe.to_string_lossy();
-        for rem in reminders {
-            if matches!(rem.status.as_str(), "Scheduled" | "Snoozed") {
+    if let Ok(exe) = std::env::current_exe() {
+        let scheduler = WindowsReminderScheduler;
+        let _ = reconcile_reminders_with_scheduler(db, &scheduler, &exe.to_string_lossy());
+    }
+}
+
+pub fn reconcile_reminders_with_scheduler(
+    db: &Database,
+    scheduler: &dyn ReminderScheduler,
+    exe_path: &str,
+) -> AppResult<usize> {
+    let reminders = db.list_reminders()?;
+    let mut synced = 0usize;
+    for rem in reminders {
+        match rem.status.as_str() {
+            "Scheduled" | "Snoozed" => {
                 if let Some((sd, st)) = windows::format_trigger_for_schtasks(&rem.trigger_at) {
-                    let _ = windows::register_scheduled_reminder(&rem.id, &exe_str, &sd, &st);
+                    scheduler.register(&rem.id, exe_path, &sd, &st)?;
+                    synced += 1;
                 }
             }
+            "Cancelled" | "Fired" => {
+                let _ = scheduler.cancel(&rem.id);
+            }
+            _ => {}
         }
     }
+    Ok(synced)
+}
+
+pub fn create_reminder_with_scheduler(
+    db: &Database,
+    scheduler: &dyn ReminderScheduler,
+    exe_path: &str,
+    input: CreateReminderInput,
+) -> AppResult<Reminder> {
+    let (sd, st) = windows::format_trigger_for_schtasks(&input.trigger_at).ok_or_else(|| {
+        AppError::Validation("Invalid triggerAt timestamp for Windows Task Scheduler".into())
+    })?;
+    let rem = db.create_reminder(input)?;
+    if let Err(err) = scheduler.register(&rem.id, exe_path, &sd, &st) {
+        let _ = db.delete_reminder_record(&rem.id);
+        return Err(err);
+    }
+    Ok(rem)
+}
+
+pub fn snooze_reminder_with_scheduler(
+    db: &Database,
+    scheduler: &dyn ReminderScheduler,
+    exe_path: &str,
+    reminder_id: &str,
+    snoozed_until: &str,
+) -> AppResult<()> {
+    let (sd, st) = windows::format_trigger_for_schtasks(snoozed_until).ok_or_else(|| {
+        AppError::Validation("Invalid snoozedUntil timestamp for Windows Task Scheduler".into())
+    })?;
+    let prev = db.get_reminder(reminder_id)?;
+    db.snooze_reminder(reminder_id, snoozed_until)?;
+    if let Err(err) = scheduler.register(reminder_id, exe_path, &sd, &st) {
+        let _ = db.restore_reminder_state(
+            reminder_id,
+            &prev.status,
+            &prev.trigger_at,
+            prev.snoozed_until.as_deref(),
+        );
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn cancel_reminder_with_scheduler(
+    db: &Database,
+    scheduler: &dyn ReminderScheduler,
+    reminder_id: &str,
+) -> AppResult<()> {
+    // Cancel in Windows Task Scheduler first so a failure never marks SQLite Cancelled while an OS task stays active.
+    scheduler.cancel(reminder_id)?;
+    db.cancel_reminder(reminder_id)?;
+    Ok(())
 }
 
 pub fn collect_telemetry_snapshot(app: &AppHandle, state: &AppState) -> AppResult<SystemTelemetry> {
@@ -196,14 +266,9 @@ pub fn create_reminder(
     state: State<'_, AppState>,
     input: CreateReminderInput,
 ) -> AppResult<Reminder> {
-    let rem = state.db.create_reminder(input)?;
-    if let (Ok(exe), Some((sd, st))) = (
-        std::env::current_exe(),
-        windows::format_trigger_for_schtasks(&rem.trigger_at),
-    ) {
-        let _ = windows::register_scheduled_reminder(&rem.id, &exe.to_string_lossy(), &sd, &st);
-    }
-    Ok(rem)
+    let exe = std::env::current_exe()?;
+    let scheduler = WindowsReminderScheduler;
+    create_reminder_with_scheduler(&state.db, &scheduler, &exe.to_string_lossy(), input)
 }
 
 #[tauri::command]
@@ -212,22 +277,21 @@ pub fn snooze_reminder(
     reminder_id: String,
     snoozed_until: String,
 ) -> AppResult<()> {
-    state.db.snooze_reminder(&reminder_id, &snoozed_until)?;
-    if let (Ok(exe), Some((sd, st))) = (
-        std::env::current_exe(),
-        windows::format_trigger_for_schtasks(&snoozed_until),
-    ) {
-        let _ =
-            windows::register_scheduled_reminder(&reminder_id, &exe.to_string_lossy(), &sd, &st);
-    }
-    Ok(())
+    let exe = std::env::current_exe()?;
+    let scheduler = WindowsReminderScheduler;
+    snooze_reminder_with_scheduler(
+        &state.db,
+        &scheduler,
+        &exe.to_string_lossy(),
+        &reminder_id,
+        &snoozed_until,
+    )
 }
 
 #[tauri::command]
 pub fn cancel_reminder(state: State<'_, AppState>, reminder_id: String) -> AppResult<()> {
-    state.db.cancel_reminder(&reminder_id)?;
-    let _ = windows::cancel_scheduled_reminder(&reminder_id);
-    Ok(())
+    let scheduler = WindowsReminderScheduler;
+    cancel_reminder_with_scheduler(&state.db, &scheduler, &reminder_id)
 }
 
 #[tauri::command]
@@ -313,9 +377,40 @@ pub fn create_backup(state: State<'_, AppState>) -> AppResult<String> {
     let backup_path = state
         .app_data_dir
         .join("backups")
-        .join(format!("stepwise_backup_{ts}.db"));
+        .join(format!("wednesday_backup_{ts}.db"));
     state.db.backup_to_path(&backup_path)?;
     Ok(backup_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let dir = state.app_data_dir.join("backups");
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("db"))
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    paths.sort();
+    paths.reverse();
+    Ok(paths)
+}
+
+#[tauri::command]
+pub fn restore_backup(state: State<'_, AppState>, backup_path: String) -> AppResult<String> {
+    let ts = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+    let pre_restore_path = state
+        .app_data_dir
+        .join("backups")
+        .join(format!("wednesday_pre_restore_{ts}.db"));
+    state
+        .db
+        .restore_from_path(std::path::Path::new(&backup_path), &pre_restore_path)?;
+    reconcile_all_reminders(&state.db);
+    Ok(pre_restore_path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -326,4 +421,106 @@ pub fn export_tasks_json(state: State<'_, AppState>) -> AppResult<String> {
 #[tauri::command]
 pub fn export_tasks_csv(state: State<'_, AppState>) -> AppResult<String> {
     state.db.export_tasks_csv()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailingScheduler {
+        fail_register: AtomicBool,
+        fail_cancel: AtomicBool,
+    }
+
+    impl ReminderScheduler for FailingScheduler {
+        fn register(&self, _: &str, _: &str, _: &str, _: &str) -> AppResult<()> {
+            if self.fail_register.load(Ordering::SeqCst) {
+                return Err(AppError::Windows(
+                    "Simulated schtasks register failure".into(),
+                ));
+            }
+            Ok(())
+        }
+
+        fn cancel(&self, _: &str) -> AppResult<()> {
+            if self.fail_cancel.load(Ordering::SeqCst) {
+                return Err(AppError::Windows(
+                    "Simulated schtasks cancel failure".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn create_snooze_cancel_maintain_sqlite_consistency_on_scheduler_failure() {
+        let tmp = std::env::temp_dir().join(format!("wednesday_cmd_{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).expect("open db");
+        let scheduler = FailingScheduler {
+            fail_register: AtomicBool::new(true),
+            fail_cancel: AtomicBool::new(true),
+        };
+
+        // 1. Create failure must roll back SQLite
+        let create_err = create_reminder_with_scheduler(
+            &db,
+            &scheduler,
+            "wednesday.exe",
+            CreateReminderInput {
+                task_id: None,
+                title: "Should rollback".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-18T10:00:00Z".into(),
+                recurrence_rule: None,
+            },
+        );
+        assert!(create_err.is_err());
+        assert!(db.list_reminders().expect("list").is_empty());
+
+        // 2. Succeed when register works
+        scheduler.fail_register.store(false, Ordering::SeqCst);
+        let rem = create_reminder_with_scheduler(
+            &db,
+            &scheduler,
+            "wednesday.exe",
+            CreateReminderInput {
+                task_id: None,
+                title: "Persisted".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-18T10:00:00Z".into(),
+                recurrence_rule: None,
+            },
+        )
+        .expect("create succeeds");
+
+        // 3. Snooze failure must revert SQLite trigger_at & status
+        scheduler.fail_register.store(true, Ordering::SeqCst);
+        let snooze_err = snooze_reminder_with_scheduler(
+            &db,
+            &scheduler,
+            "wednesday.exe",
+            &rem.id,
+            "2026-12-18T11:00:00Z",
+        );
+        assert!(snooze_err.is_err());
+        let after_failed_snooze = db.get_reminder(&rem.id).expect("get");
+        assert_eq!(after_failed_snooze.status, "Scheduled");
+        assert_eq!(
+            after_failed_snooze.trigger_at,
+            "2026-12-18T10:00:00+00:00".replace("+00:00", "Z")
+        );
+
+        // 4. Cancel failure must keep SQLite Scheduled
+        let cancel_err = cancel_reminder_with_scheduler(&db, &scheduler, &rem.id);
+        assert!(cancel_err.is_err());
+        assert_eq!(db.get_reminder(&rem.id).expect("get").status, "Scheduled");
+
+        // 5. Cancel succeeds when scheduler succeeds
+        scheduler.fail_cancel.store(false, Ordering::SeqCst);
+        cancel_reminder_with_scheduler(&db, &scheduler, &rem.id).expect("cancel succeeds");
+        assert_eq!(db.get_reminder(&rem.id).expect("get").status, "Cancelled");
+
+        let _ = std::fs::remove_file(tmp);
+    }
 }

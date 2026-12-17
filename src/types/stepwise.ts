@@ -115,12 +115,27 @@ export interface Reflection {
   updatedAt: string;
 }
 
+export const RecurrenceRuleSchema = z.enum(['hourly', 'daily', 'weekly']);
+export type RecurrenceRule = z.infer<typeof RecurrenceRuleSchema>;
+
+export const CreateReminderInputSchema = z
+  .object({
+    taskId: z.string().nullable(),
+    title: z.string().trim().min(1, 'Reminder title is required'),
+    kind: z.enum(['OneTime', 'Recurring', 'Deadline', 'FollowUp']),
+    triggerAt: z.string().min(1),
+    recurrenceRule: RecurrenceRuleSchema.nullable(),
+  })
+  .refine((data) => data.kind !== 'Recurring' || data.recurrenceRule !== null, {
+    message: 'Recurring reminders require hourly, daily, or weekly rule',
+  });
+
 export interface CreateReminderInput {
   taskId: string | null;
   title: string;
   kind: 'OneTime' | 'Recurring' | 'Deadline' | 'FollowUp';
   triggerAt: string;
-  recurrenceRule: string | null;
+  recurrenceRule: RecurrenceRule | null;
 }
 
 export interface GuardianSettings {

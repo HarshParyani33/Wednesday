@@ -8,7 +8,7 @@
 
 ## 1. Product Context
 
-- **Product:** STEPWISE — a lightweight, offline-first Windows 10/11 desktop productivity companion.
+- **Product:** **Wednesday** — a lightweight, offline-first Windows 10/11 desktop productivity companion (formerly scaffolded under the working name STEPWISE).
 - **Core Philosophy:** Progress over perfection; flexible scheduling (`Must Do`, `Would Like To Do`, `If I Have Energy`); actionable task instructions; user-approved priority suggestions (never silent priority changes); no punishment for missed days; Resource Guardian & Gaming Mode for low-RAM coexistence (e.g., alongside Valorant and dev tools).
 - **Source of Truth:** `Readme.md` and `SystemRequirements.md` in `H:\StepWise`.
 
@@ -25,22 +25,24 @@
 
 ## 3. Architectural Knowledge
 
-- **Stack:** Tauri 2 + Rust (`src-tauri/`) + React 18 + TypeScript (strict) + Tailwind CSS + Zustand + Zod + Lucide icons + SQLite (`rusqlite` with `bundled` + `backup`).
-- **Canonical Database Path:** Both the main Tauri application and headless `--notify <reminder_id>` mode share `canonical_data_dir()` (`%LOCALAPPDATA%\STEPWISE\stepwise.db`, or `STEPWISE_DATA_DIR` override for isolated testing). Previously `setup()` used `app.path().app_data_dir()` while `--notify` used `%LOCALAPPDATA%\STEPWISE`, which would have caused a split-brain DB; this is now unified.
-- **Resource Guardian:** Independent Rust background thread (`std::thread::spawn` in `src-tauri/src/lib.rs`) sampling `GlobalMemoryStatusEx` / `GetProcessMemoryInfo` and `CreateToolhelp32Snapshot` every `sample_interval_secs` (default 10s, configurable via SQLite `settings`), emitting `stepwise://telemetry` events only on state/gaming-mode transitions. Critical mode reconciles reminders, flushes SQLite WAL, and exits cleanly (`app.exit(0)`).
-- **Reminder Lifecycle:** Supports OneTime, Recurring (`hourly`, `daily`, `weekly`), Deadline, FollowUp, Snooze, and Cancel, backed by SQLite + Windows Task Scheduler (`schtasks.exe`) + PowerShell WinRT toast notifications.
+- **Stack:** Tauri 2 + Rust (`src-tauri/`) + React 18 + TypeScript (strict) + Tailwind CSS + Zustand + Zod (`^4.6.7`) + Lucide icons + SQLite (`rusqlite` with `bundled` + `backup`).
+- **Canonical Database Path & Legacy Compatibility:** Both the main Tauri application and headless `--notify <reminder_id>` mode share `canonical_data_dir()` (`%LOCALAPPDATA%\Wednesday\wednesday.db`, overridable via `WEDNESDAY_DATA_DIR` or legacy `STEPWISE_DATA_DIR`). If `%LOCALAPPDATA%\Wednesday\wednesday.db` does not exist and `%LOCALAPPDATA%\STEPWISE\stepwise.db` exists, it is safely copied once without deleting the original.
+- **Reminder Scheduling Consistency & Early-Fire Prevention:**
+  - `create_reminder`, `snooze_reminder`, and `cancel_reminder` use `ReminderScheduler` (`WindowsReminderScheduler` via `schtasks.exe`) with rollback/revert semantics so SQLite and Windows Task Scheduler never drift on failure.
+  - `fire_reminder_if_due_at` rejects early execution (`trigger_at > now`), prevents duplicates (`Cancelled` / `Fired`), and advances `Recurring` reminders (`hourly`, `daily`, `weekly`) to the next future occurrence.
+- **Safe Backup Restoration:** `restore_from_path` validates `PRAGMA integrity_check == 'ok'` and required tables (`schema_migrations`, `tasks`, `reminders`), creates an automatic `wednesday_pre_restore_<ts>.db` backup, checkpoints WAL, restores into the live connection, and reconciles scheduled reminders.
+- **Resource Guardian:** Independent Rust background thread (`std::thread::spawn` in `src-tauri/src/lib.rs`) sampling `GlobalMemoryStatusEx` / `GetProcessMemoryInfo` and `CreateToolhelp32Snapshot` every `sample_interval_secs` (default 10s), emitting `stepwise://telemetry` only on transitions.
 
 ---
 
 ## 4. Known Limitations & Unresolved Problems
 
-- `npm audit --omit=dev` flags 1 high-severity advisory on `zod <4.6.6` (major `4.x` upgrade available).
 - Live GUI window RAM/CPU profiling (expanded widget vs compact widget vs Gaming Mode while running `VALORANT-Win64-Shipping.exe`) requires launching the interactive desktop window in a user desktop session (`npm run tauri dev` or release binary).
-- `restore_backup` UI flow (file picker to replace active DB) is not yet exposed in `SettingsPanel.tsx` (SQLite online backup & JSON/CSV export are implemented).
+- `npm audit` (including devDependencies) reports moderate dev-only advisories in `esbuild`/`@vitest/mocker` (`vitest 5.x` major bump); production `npm audit --omit=dev` has **0 vulnerabilities** after upgrading `zod` to `^4.6.7`.
 
 ---
 
 ## 5. Implementation Status
 
-- **Workspace Foundation:** Complete (Docs, Audit, Gravitas Core, Agent Roles, References, Quality Config).
-- **STEPWISE Application:** Connected frontend (`src/`) and Rust/Tauri 2 backend (`src-tauri/`) with 24 IPC commands, independent Resource Guardian & Gaming Mode monitor, full Reminder lifecycle + `--notify` headless mode, SQLite WAL persistence, and passing unit/lint/typecheck/build suites.
+- **Workspace Foundation:** Complete.
+- **Wednesday Application:** Hardened P0–P3 implementation with atomic reminder scheduling, early-fire prevention, `hourly`/`daily`/`weekly` recurrence UI, validated SQLite backup restoration, 0 production npm vulnerabilities, and passing frontend/Rust/Windows CLI integration checks.

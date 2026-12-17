@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
@@ -320,7 +320,15 @@ impl Database {
     }
 
     pub fn fire_reminder_if_due(&self, reminder_id: &str) -> AppResult<Option<Reminder>> {
-        let now = Utc::now().to_rfc3339();
+        self.fire_reminder_if_due_at(reminder_id, Utc::now())
+    }
+
+    pub fn fire_reminder_if_due_at(
+        &self,
+        reminder_id: &str,
+        now_dt: DateTime<Utc>,
+    ) -> AppResult<Option<Reminder>> {
+        let now = now_dt.to_rfc3339();
         let mut conn = self
             .conn
             .lock()
@@ -353,17 +361,33 @@ impl Database {
             if rem.status == "Cancelled" || rem.status == "Fired" {
                 return Ok(None);
             }
+
+            let trigger_dt = DateTime::parse_from_rfc3339(&rem.trigger_at)
+                .map_err(|_| {
+                    AppError::Validation(format!("Invalid trigger_at: {}", rem.trigger_at))
+                })?
+                .with_timezone(&Utc);
+
+            // Prevent early execution: only fire when trigger_at <= now.
+            if trigger_dt > now_dt {
+                return Ok(None);
+            }
+
             if rem.kind == "Recurring" {
-                let next_trigger =
-                    compute_next_recurrence(&rem.trigger_at, rem.recurrence_rule.as_deref())
-                        .unwrap_or_else(|| (Utc::now() + Duration::days(1)).to_rfc3339());
+                let next_trigger = compute_next_future_recurrence(
+                    trigger_dt,
+                    now_dt,
+                    rem.recurrence_rule.as_deref(),
+                )?;
                 tx.execute(
                     "UPDATE reminders SET status = 'Scheduled', trigger_at = ?1, snoozed_until = NULL, last_fired_at = ?2 WHERE id = ?3",
                     params![next_trigger, now, reminder_id],
                 )?;
                 tx.commit()?;
                 let mut updated = rem;
+                updated.status = "Scheduled".into();
                 updated.trigger_at = next_trigger;
+                updated.snoozed_until = None;
                 updated.last_fired_at = Some(now);
                 return Ok(Some(updated));
             }
@@ -372,7 +396,10 @@ impl Database {
                 params![now, reminder_id],
             )?;
             tx.commit()?;
-            return Ok(Some(rem));
+            let mut fired = rem;
+            fired.status = "Fired".into();
+            fired.last_fired_at = Some(now);
+            return Ok(Some(fired));
         }
 
         Ok(None)
@@ -570,6 +597,27 @@ impl Database {
                 "Reminder title cannot be empty".into(),
             ));
         }
+        if !matches!(
+            input.kind.as_str(),
+            "OneTime" | "Recurring" | "Deadline" | "FollowUp"
+        ) {
+            return Err(AppError::Validation(format!(
+                "Invalid reminder kind: {}",
+                input.kind
+            )));
+        }
+        DateTime::parse_from_rfc3339(&input.trigger_at)
+            .map_err(|_| AppError::Validation("Invalid trigger_at RFC3339 timestamp".into()))?;
+        if input.kind == "Recurring" {
+            match input.recurrence_rule.as_deref() {
+                Some("hourly" | "daily" | "weekly") => {}
+                other => {
+                    return Err(AppError::Validation(format!(
+                        "Recurring reminder requires 'hourly', 'daily', or 'weekly' rule (got: {other:?})"
+                    )));
+                }
+            }
+        }
         let now = Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
         let conn = self
@@ -630,6 +678,60 @@ impl Database {
         if rows == 0 {
             return Err(AppError::NotFound(format!("Reminder {reminder_id}")));
         }
+        Ok(())
+    }
+
+    pub fn get_reminder(&self, reminder_id: &str) -> AppResult<Reminder> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status, last_fired_at, created_at
+             FROM reminders WHERE id = ?1",
+            params![reminder_id],
+            |r| {
+                Ok(Reminder {
+                    id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    title: r.get(2)?,
+                    kind: r.get(3)?,
+                    trigger_at: r.get(4)?,
+                    recurrence_rule: r.get(5)?,
+                    snoozed_until: r.get(6)?,
+                    status: r.get(7)?,
+                    last_fired_at: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            },
+        )
+        .map_err(|_| AppError::NotFound(format!("Reminder {reminder_id}")))
+    }
+
+    pub fn delete_reminder_record(&self, reminder_id: &str) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute("DELETE FROM reminders WHERE id = ?1", params![reminder_id])?;
+        Ok(())
+    }
+
+    pub fn restore_reminder_state(
+        &self,
+        reminder_id: &str,
+        status: &str,
+        trigger_at: &str,
+        snoozed_until: Option<&str>,
+    ) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE reminders SET status = ?1, trigger_at = ?2, snoozed_until = ?3 WHERE id = ?4",
+            params![status, trigger_at, snoozed_until, reminder_id],
+        )?;
         Ok(())
     }
 
@@ -739,6 +841,59 @@ impl Database {
         Ok(())
     }
 
+    pub fn restore_from_path(&self, src: &Path, pre_restore_backup: &Path) -> AppResult<()> {
+        if !src.exists() || !src.is_file() {
+            return Err(AppError::Validation(format!(
+                "Backup file does not exist: {}",
+                src.display()
+            )));
+        }
+
+        // Validate candidate backup in read-only mode before touching the live database.
+        let src_conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| AppError::Validation(format!("Invalid SQLite backup file: {e}")))?;
+
+        let integrity: String = src_conn
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .map_err(|e| AppError::Validation(format!("Backup integrity check failed: {e}")))?;
+        if integrity != "ok" {
+            return Err(AppError::Validation(format!(
+                "Backup integrity check returned '{integrity}'"
+            )));
+        }
+
+        for required_table in ["schema_migrations", "tasks", "reminders"] {
+            let exists: bool = src_conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    params![required_table],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if !exists {
+                return Err(AppError::Validation(format!(
+                    "Backup is not a valid Wednesday database (missing table '{required_table}')"
+                )));
+            }
+        }
+
+        // Create automatic pre-restore backup of current live data.
+        self.backup_to_path(pre_restore_backup)?;
+
+        // Checkpoint WAL and restore atomically into the live connection.
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        {
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut conn)?;
+            backup.run_to_completion(5, std::time::Duration::from_millis(50), None)?;
+        }
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(())
+    }
+
     pub fn flush(&self) -> AppResult<()> {
         let conn = self
             .conn
@@ -749,16 +904,26 @@ impl Database {
     }
 }
 
-fn compute_next_recurrence(current_trigger: &str, rule: Option<&str>) -> Option<String> {
-    let dt = DateTime::parse_from_rfc3339(current_trigger)
-        .ok()?
-        .with_timezone(&Utc);
-    let step = match rule.unwrap_or("daily") {
-        "hourly" => Duration::hours(1),
-        "weekly" => Duration::days(7),
-        _ => Duration::days(1),
+fn compute_next_future_recurrence(
+    trigger_dt: DateTime<Utc>,
+    now_dt: DateTime<Utc>,
+    rule: Option<&str>,
+) -> AppResult<String> {
+    let step = match rule {
+        Some("hourly") => Duration::hours(1),
+        Some("daily") => Duration::days(1),
+        Some("weekly") => Duration::days(7),
+        other => {
+            return Err(AppError::Validation(format!(
+                "Invalid recurrence rule: {other:?}"
+            )));
+        }
     };
-    Some((dt + step).to_rfc3339())
+    let mut next = trigger_dt + step;
+    while next <= now_dt {
+        next += step;
+    }
+    Ok(next.to_rfc3339())
 }
 
 #[cfg(test)]
@@ -793,46 +958,155 @@ mod tests {
     }
 
     #[test]
-    fn reminder_prevents_duplicates_and_handles_recurrence() {
-        let tmp = std::env::temp_dir().join(format!("stepwise_rem_{}.db", uuid::Uuid::new_v4()));
+    fn reminder_timing_states_and_recurrence() {
+        let tmp = std::env::temp_dir().join(format!("wednesday_rem_{}.db", uuid::Uuid::new_v4()));
         let db = Database::open(&tmp).expect("open db");
 
-        let one_time = db
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+            .expect("parse")
+            .with_timezone(&Utc);
+
+        // 1. Future reminder must not fire early
+        let future = db
             .create_reminder(CreateReminderInput {
                 task_id: None,
-                title: "One-time check".into(),
+                title: "Future check".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-17T12:00:00Z".into(),
+                recurrence_rule: None,
+            })
+            .expect("create future");
+        assert!(db
+            .fire_reminder_if_due_at(&future.id, now)
+            .expect("eval future")
+            .is_none());
+
+        // 2. Reminder due now must fire, and 5. already fired must not fire again
+        let due_now = db
+            .create_reminder(CreateReminderInput {
+                task_id: None,
+                title: "Due now".into(),
                 kind: "OneTime".into(),
                 trigger_at: "2026-12-17T10:00:00Z".into(),
                 recurrence_rule: None,
             })
-            .expect("create one-time");
+            .expect("create due now");
+        assert!(db
+            .fire_reminder_if_due_at(&due_now.id, now)
+            .expect("fire due now")
+            .is_some());
+        assert!(db
+            .fire_reminder_if_due_at(&due_now.id, now + Duration::minutes(1))
+            .expect("no duplicate fire")
+            .is_none());
 
-        let first = db.fire_reminder_if_due(&one_time.id).expect("fire first");
-        assert!(first.is_some());
-        let duplicate = db
-            .fire_reminder_if_due(&one_time.id)
-            .expect("fire duplicate");
-        assert!(duplicate.is_none());
-
-        let recurring = db
+        // 3. Overdue reminder must fire
+        let overdue = db
             .create_reminder(CreateReminderInput {
                 task_id: None,
-                title: "Daily stretch".into(),
-                kind: "Recurring".into(),
-                trigger_at: "2026-12-17T10:00:00Z".into(),
-                recurrence_rule: Some("daily".into()),
+                title: "Overdue".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-17T08:00:00Z".into(),
+                recurrence_rule: None,
             })
-            .expect("create recurring");
+            .expect("create overdue");
+        assert!(db
+            .fire_reminder_if_due_at(&overdue.id, now)
+            .expect("fire overdue")
+            .is_some());
 
+        // 4. Cancelled reminder must not fire
+        let cancelled = db
+            .create_reminder(CreateReminderInput {
+                task_id: None,
+                title: "Cancelled".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-17T09:00:00Z".into(),
+                recurrence_rule: None,
+            })
+            .expect("create cancelled");
+        db.cancel_reminder(&cancelled.id).expect("cancel");
+        assert!(db
+            .fire_reminder_if_due_at(&cancelled.id, now)
+            .expect("cancelled does not fire")
+            .is_none());
+
+        // 6. Recurring reminder (hourly, daily, weekly) advances to next future occurrence
+        let hourly = db
+            .create_reminder(CreateReminderInput {
+                task_id: None,
+                title: "Hourly hydration".into(),
+                kind: "Recurring".into(),
+                trigger_at: "2026-12-17T09:30:00Z".into(),
+                recurrence_rule: Some("hourly".into()),
+            })
+            .expect("create hourly");
         let fired = db
-            .fire_reminder_if_due(&recurring.id)
-            .expect("fire recurring");
-        assert!(fired.is_some());
-        let list = db.list_reminders().expect("list");
-        let refreshed = list.iter().find(|r| r.id == recurring.id).expect("found");
-        assert_eq!(refreshed.status, "Scheduled");
-        assert_eq!(refreshed.trigger_at, "2026-12-18T10:00:00+00:00");
+            .fire_reminder_if_due_at(&hourly.id, now)
+            .expect("fire hourly")
+            .expect("some");
+        assert_eq!(fired.status, "Scheduled");
+        assert_eq!(fired.trigger_at, "2026-12-17T10:30:00+00:00");
 
         let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn backup_restore_rejects_arbitrary_files_and_restores_valid_backup() {
+        let dir = std::env::temp_dir().join(format!("wednesday_bk_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("live.db");
+        let backup_path = dir.join("backup.db");
+        let pre_restore_path = dir.join("pre_restore.db");
+        let bogus_path = dir.join("not_a_db.txt");
+        std::fs::write(&bogus_path, "arbitrary text").expect("write bogus");
+
+        let db = Database::open(&db_path).expect("open db");
+        db.create_task(CreateTaskInput {
+            title: "Original Task".into(),
+            description: None,
+            instructions: None,
+            priority: None,
+            status: None,
+            schedule_bucket: None,
+            deadline: None,
+            planned_date: None,
+            estimated_minutes: None,
+            energy_requirement: None,
+            notes: None,
+        })
+        .expect("create original");
+        db.backup_to_path(&backup_path).expect("create backup");
+
+        // Reject arbitrary file
+        assert!(db
+            .restore_from_path(&bogus_path, &pre_restore_path)
+            .is_err());
+
+        // Add another task, then restore backup and verify original state returns + pre_restore exists
+        db.create_task(CreateTaskInput {
+            title: "After Backup Task".into(),
+            description: None,
+            instructions: None,
+            priority: None,
+            status: None,
+            schedule_bucket: None,
+            deadline: None,
+            planned_date: None,
+            estimated_minutes: None,
+            energy_requirement: None,
+            notes: None,
+        })
+        .expect("create second");
+        assert_eq!(db.list_tasks().expect("list").len(), 2);
+
+        db.restore_from_path(&backup_path, &pre_restore_path)
+            .expect("restore valid backup");
+        assert!(pre_restore_path.exists());
+        let restored = db.list_tasks().expect("list restored");
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].title, "Original Task");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

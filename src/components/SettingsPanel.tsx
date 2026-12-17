@@ -1,35 +1,67 @@
 import { useState, type FormEvent } from 'react';
-import { Bell, Cpu, Download, Gamepad2, Moon, Sun } from 'lucide-react';
+import { Bell, Cpu, Download, Gamepad2, Moon, RotateCcw, Sun } from 'lucide-react';
 import { StepwiseBridge } from '../lib/bridge';
 import { useStepwiseStore } from '../store/useStepwiseStore';
+import type { RecurrenceRule } from '../types/stepwise';
+
+type RecurrenceChoice = 'OneTime' | RecurrenceRule;
 
 export function SettingsPanel() {
   const theme = useStepwiseStore((s) => s.theme);
   const telemetry = useStepwiseStore((s) => s.telemetry);
   const reminders = useStepwiseStore((s) => s.reminders);
   const guardianSettings = useStepwiseStore((s) => s.guardianSettings);
+  const backups = useStepwiseStore((s) => s.backups);
   const toggleTheme = useStepwiseStore((s) => s.toggleTheme);
   const toggleGamingMode = useStepwiseStore((s) => s.toggleGamingMode);
   const refreshTelemetry = useStepwiseStore((s) => s.refreshTelemetry);
   const createReminder = useStepwiseStore((s) => s.createReminder);
   const snoozeReminder = useStepwiseStore((s) => s.snoozeReminder);
   const cancelReminder = useStepwiseStore((s) => s.cancelReminder);
+  const refreshBackups = useStepwiseStore((s) => s.refreshBackups);
+  const restoreBackup = useStepwiseStore((s) => s.restoreBackup);
   const updateGuardianSettings = useStepwiseStore((s) => s.updateGuardianSettings);
 
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [restorePathInput, setRestorePathInput] = useState('');
   const [remTitle, setRemTitle] = useState('');
   const [remMinutes, setRemMinutes] = useState('15');
-  const [remKind, setRemKind] = useState<'OneTime' | 'Recurring'>('OneTime');
+  const [remChoice, setRemChoice] = useState<RecurrenceChoice>('OneTime');
+  const [remError, setRemError] = useState<string | null>(null);
   const [lowMb, setLowMb] = useState(String(guardianSettings.lowMemoryEnterMb));
   const [critMb, setCritMb] = useState(String(guardianSettings.criticalEnterMb));
 
   const handleBackup = async () => {
-    const result = await StepwiseBridge.createBackup();
-    setBackupMessage(
-      result.endsWith('.db')
-        ? `Backup saved to: ${result}`
-        : 'Local JSON snapshot generated in browser mode.',
-    );
+    setBackupError(null);
+    try {
+      const result = await StepwiseBridge.createBackup();
+      await refreshBackups();
+      setBackupMessage(
+        result.endsWith('.db')
+          ? `Backup saved to: ${result}`
+          : 'Local JSON snapshot generated in browser mode.',
+      );
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRestore = async (pathToRestore: string) => {
+    const trimmed = pathToRestore.trim();
+    if (!trimmed) {
+      setBackupError('Select or enter a valid backup path.');
+      return;
+    }
+    setBackupError(null);
+    setBackupMessage(null);
+    try {
+      const preRestore = await restoreBackup(trimmed);
+      setBackupMessage(`Database restored. Safety pre-restore backup saved at: ${preRestore}`);
+      setRestorePathInput('');
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleExport = async (format: 'json' | 'csv') => {
@@ -43,24 +75,51 @@ export function SettingsPanel() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `stepwise_tasks.${format}`;
+    a.download = `wednesday_tasks.${format}`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const handleCreateReminder = (e: FormEvent) => {
+  const handleCreateReminder = async (e: FormEvent) => {
     e.preventDefault();
-    if (!remTitle.trim()) return;
+    setRemError(null);
+    if (!remTitle.trim()) {
+      setRemError('Please enter a reminder message.');
+      return;
+    }
     const mins = Math.max(1, Number.parseInt(remMinutes, 10) || 15);
     const triggerAt = new Date(Date.now() + mins * 60 * 1000).toISOString();
-    void createReminder({
-      taskId: null,
-      title: remTitle.trim(),
-      kind: remKind,
-      triggerAt,
-      recurrenceRule: remKind === 'Recurring' ? 'daily' : null,
-    });
-    setRemTitle('');
+    const isRecurring = remChoice !== 'OneTime';
+    try {
+      await createReminder({
+        taskId: null,
+        title: remTitle.trim(),
+        kind: isRecurring ? 'Recurring' : 'OneTime',
+        triggerAt,
+        recurrenceRule: isRecurring ? remChoice : null,
+      });
+      setRemTitle('');
+    } catch (err) {
+      setRemError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSnooze = async (id: string) => {
+    setRemError(null);
+    try {
+      await snoozeReminder(id, 15);
+    } catch (err) {
+      setRemError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancel = async (id: string) => {
+    setRemError(null);
+    try {
+      await cancelReminder(id);
+    } catch (err) {
+      setRemError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveThresholds = (e: FormEvent) => {
@@ -113,7 +172,7 @@ export function SettingsPanel() {
           <Bell className="h-4 w-4" style={{ color: 'var(--sw-accent)' }} aria-hidden="true" />
           <h2 className="text-sm font-semibold">Independent Reminders (Task Scheduler)</h2>
         </div>
-        <form onSubmit={handleCreateReminder} className="mb-3 flex flex-wrap gap-2">
+        <form onSubmit={(e) => void handleCreateReminder(e)} className="mb-3 flex flex-wrap gap-2">
           <input
             type="text"
             value={remTitle}
@@ -140,9 +199,9 @@ export function SettingsPanel() {
             }}
           />
           <select
-            value={remKind}
-            onChange={(e) => setRemKind(e.target.value as 'OneTime' | 'Recurring')}
-            aria-label="Reminder kind"
+            value={remChoice}
+            onChange={(e) => setRemChoice(e.target.value as RecurrenceChoice)}
+            aria-label="Reminder recurrence"
             className="rounded-lg border px-2 py-1.5 text-xs"
             style={{
               backgroundColor: 'var(--sw-surface-elevated)',
@@ -150,7 +209,9 @@ export function SettingsPanel() {
             }}
           >
             <option value="OneTime">One-time</option>
-            <option value="Recurring">Daily</option>
+            <option value="hourly">Hourly</option>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
           </select>
           <button
             type="submit"
@@ -160,6 +221,11 @@ export function SettingsPanel() {
             Schedule
           </button>
         </form>
+        {remError && (
+          <p className="mb-2 text-xs text-red-400" role="alert">
+            {remError}
+          </p>
+        )}
         <div className="space-y-1.5">
           {reminders.map((rem) => (
             <div
@@ -173,14 +239,16 @@ export function SettingsPanel() {
               <div>
                 <p className="font-medium">{rem.title}</p>
                 <p style={{ color: 'var(--sw-muted)' }}>
-                  {rem.kind} · {rem.status} · {new Date(rem.triggerAt).toLocaleString()}
+                  {rem.kind}
+                  {rem.recurrenceRule ? ` (${rem.recurrenceRule})` : ''} · {rem.status} ·{' '}
+                  {new Date(rem.triggerAt).toLocaleString()}
                 </p>
               </div>
               {rem.status !== 'Cancelled' && rem.status !== 'Fired' && (
                 <div className="flex gap-1.5">
                   <button
                     type="button"
-                    onClick={() => void snoozeReminder(rem.id, 15)}
+                    onClick={() => void handleSnooze(rem.id)}
                     className="rounded border px-2 py-1"
                     style={{ borderColor: 'var(--sw-border)' }}
                   >
@@ -188,7 +256,7 @@ export function SettingsPanel() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void cancelReminder(rem.id)}
+                    onClick={() => void handleCancel(rem.id)}
                     className="rounded border px-2 py-1"
                     style={{ borderColor: 'var(--sw-border)' }}
                   >
@@ -298,9 +366,10 @@ export function SettingsPanel() {
         className="rounded-xl border p-4"
         style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
       >
-        <h2 className="text-sm font-semibold">Local Data, Backup & Export</h2>
+        <h2 className="text-sm font-semibold">Local Data, Backup, Restore & Export</h2>
         <p className="mt-1 text-xs" style={{ color: 'var(--sw-muted)' }}>
-          All data stays local on your machine. Back up SQLite or export tasks anytime.
+          All data stays local on your machine. Back up SQLite, restore a validated backup, or
+          export tasks anytime.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
@@ -332,9 +401,61 @@ export function SettingsPanel() {
             Export CSV
           </button>
         </div>
+
+        <div className="mt-3 border-t pt-3" style={{ borderColor: 'var(--sw-border)' }}>
+          <p className="mb-2 text-xs font-medium">Restore Database Backup</p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={restorePathInput}
+              onChange={(e) => setRestorePathInput(e.target.value)}
+              placeholder="Path to Wednesday .db backup..."
+              aria-label="Backup file path"
+              className="flex-1 rounded-lg border px-2.5 py-1.5 text-xs"
+              style={{
+                backgroundColor: 'var(--sw-surface-elevated)',
+                borderColor: 'var(--sw-border)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => void handleRestore(restorePathInput)}
+              className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium"
+              style={{ borderColor: 'var(--sw-border)' }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Restore
+            </button>
+          </div>
+          {backups.length > 0 && (
+            <ul className="mt-2 space-y-1 text-xs">
+              {backups.slice(0, 5).map((b) => (
+                <li key={b} className="flex items-center justify-between gap-2">
+                  <span className="truncate" style={{ color: 'var(--sw-muted)' }}>
+                    {b}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestore(b)}
+                    className="shrink-0 rounded border px-2 py-0.5"
+                    style={{ borderColor: 'var(--sw-border)' }}
+                  >
+                    Restore This
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         {backupMessage && (
           <p className="mt-2 text-xs" role="status" style={{ color: 'var(--sw-accent)' }}>
             {backupMessage}
+          </p>
+        )}
+        {backupError && (
+          <p className="mt-2 text-xs text-red-400" role="alert">
+            {backupError}
           </p>
         )}
       </section>

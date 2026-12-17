@@ -31,6 +31,7 @@ interface StepwiseState {
   currentEnergy: EnergyLevel;
   telemetry: SystemTelemetry;
   guardianSettings: GuardianSettings;
+  backups: string[];
   initialized: boolean;
 
   initialize: () => Promise<void>;
@@ -53,6 +54,8 @@ interface StepwiseState {
   createReminder: (input: CreateReminderInput) => Promise<void>;
   snoozeReminder: (reminderId: string, minutes: number) => Promise<void>;
   cancelReminder: (reminderId: string) => Promise<void>;
+  refreshBackups: () => Promise<void>;
+  restoreBackup: (backupPath: string) => Promise<string>;
   updateGuardianSettings: (settings: GuardianSettings) => Promise<void>;
   toggleGamingMode: () => Promise<void>;
   refreshTelemetry: () => Promise<void>;
@@ -88,18 +91,30 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     criticalSustainedSamples: 3,
     sampleIntervalSecs: 10,
   },
+  backups: [],
   initialized: false,
 
   initialize: async () => {
-    const [tasks, goals, reminders, reflections, telemetry, guardianSettings] = await Promise.all([
-      StepwiseBridge.listTasks(),
-      StepwiseBridge.listGoals(),
-      StepwiseBridge.listReminders(),
-      StepwiseBridge.listReflections(),
-      StepwiseBridge.getSystemTelemetry(),
-      StepwiseBridge.getGuardianSettings(),
-    ]);
-    set({ tasks, goals, reminders, reflections, telemetry, guardianSettings, initialized: true });
+    const [tasks, goals, reminders, reflections, telemetry, guardianSettings, backups] =
+      await Promise.all([
+        StepwiseBridge.listTasks(),
+        StepwiseBridge.listGoals(),
+        StepwiseBridge.listReminders(),
+        StepwiseBridge.listReflections(),
+        StepwiseBridge.getSystemTelemetry(),
+        StepwiseBridge.getGuardianSettings(),
+        StepwiseBridge.listBackups(),
+      ]);
+    set({
+      tasks,
+      goals,
+      reminders,
+      reflections,
+      telemetry,
+      guardianSettings,
+      backups,
+      initialized: true,
+    });
   },
 
   setActiveSection: (section) => set({ activeSection: section }),
@@ -316,6 +331,17 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
       }
       return { reminders };
     });
+  },
+
+  refreshBackups: async () => {
+    const backups = await StepwiseBridge.listBackups();
+    set({ backups });
+  },
+
+  restoreBackup: async (backupPath) => {
+    const preRestorePath = await StepwiseBridge.restoreBackup(backupPath);
+    await get().initialize();
+    return preRestorePath;
   },
 
   updateGuardianSettings: async (settings) => {

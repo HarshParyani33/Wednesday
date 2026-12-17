@@ -20,7 +20,7 @@ export function CompactWidget() {
 
   return (
     <section
-      aria-label="STEPWISE Compact Widget"
+      aria-label="Wednesday Compact Widget"
       className="mx-auto max-w-sm rounded-2xl border p-4 shadow-lg"
       style={{
         backgroundColor: 'var(--sw-surface)',
@@ -35,7 +35,7 @@ export function CompactWidget() {
           >
             {todayLabel}
           </p>
-          <h1 className="text-sm font-semibold">STEPWISE</h1>
+          <h1 className="text-sm font-semibold">Wednesday</h1>
         </div>
         <button
           type="button"

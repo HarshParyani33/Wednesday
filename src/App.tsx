@@ -92,7 +92,7 @@ export default function App() {
         <div>
           <div className="mb-5 flex items-center justify-between">
             <div>
-              <h1 className="text-base font-bold tracking-tight">STEPWISE</h1>
+              <h1 className="text-base font-bold tracking-tight">Wednesday</h1>
               <p className="text-xs" style={{ color: 'var(--sw-muted)' }}>
                 One step at a time
               </p>
