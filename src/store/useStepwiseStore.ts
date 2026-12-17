@@ -21,6 +21,7 @@ import type {
   SystemTelemetry,
   Task,
   TaskStatus,
+  UpdateReminderInput,
   UpdateTaskInput,
 } from '../types/stepwise';
 
@@ -79,6 +80,7 @@ interface StepwiseState {
   deleteReward: (rewardId: string) => Promise<void>;
   saveReflection: (reflection: Omit<Reflection, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   createReminder: (input: CreateReminderInput) => Promise<void>;
+  updateReminder: (reminderId: string, input: UpdateReminderInput) => Promise<void>;
   snoozeReminder: (reminderId: string, minutes: number) => Promise<void>;
   cancelReminder: (reminderId: string) => Promise<void>;
   reconcileReminders: () => Promise<ReconcileReport>;
@@ -565,6 +567,34 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   createReminder: async (input) => {
     const created = await StepwiseBridge.createReminder(input);
     set((s) => ({ reminders: [...s.reminders, created] }));
+  },
+
+  updateReminder: async (reminderId, input) => {
+    await StepwiseBridge.updateReminder(reminderId, input);
+    set((s) => {
+      const reminders = s.reminders.map((r) =>
+        r.id === reminderId
+          ? {
+              ...r,
+              taskId: input.taskId,
+              title: input.title.trim(),
+              kind: input.kind,
+              triggerAt: input.triggerAt,
+              recurrenceRule: input.recurrenceRule,
+              snoozedUntil: null,
+              status: 'Scheduled' as const,
+              deliveryState: 'Pending' as const,
+              lastDeliveryError: null,
+            }
+          : r,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.reminders = reminders;
+        saveLocalData(local);
+      }
+      return { reminders };
+    });
   },
 
   snoozeReminder: async (reminderId, minutes) => {

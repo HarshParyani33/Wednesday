@@ -19,6 +19,7 @@ import {
   type SystemTelemetry,
   type Task,
   type TaskStatus,
+  type UpdateReminderInput,
   type UpdateTaskInput,
 } from '../types/stepwise';
 
@@ -56,7 +57,9 @@ const DEFAULT_GUARDIAN_SETTINGS: GuardianSettings = {
 };
 
 function seedInitialData(): PersistedLocalData {
-  const now = new Date().toISOString();
+  const localNow = new Date();
+  const todayLocal = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
+  const now = localNow.toISOString();
   const tomorrow = new Date(Date.now() + 18 * 60 * 60 * 1000).toISOString();
   const task1Id = 'task-seed-1';
   const task2Id = 'task-seed-2';
@@ -74,7 +77,7 @@ function seedInitialData(): PersistedLocalData {
         status: 'Planned',
         scheduleBucket: 'MustDo',
         deadline: tomorrow,
-        plannedDate: now.slice(0, 10),
+        plannedDate: todayLocal,
         estimatedMinutes: 20,
         energyRequirement: 'Medium',
         notes: '',
@@ -135,7 +138,7 @@ function seedInitialData(): PersistedLocalData {
         status: 'Planned',
         scheduleBucket: 'WouldLikeToDo',
         deadline: null,
-        plannedDate: now.slice(0, 10),
+        plannedDate: todayLocal,
         estimatedMinutes: 45,
         energyRequirement: 'High',
         notes: '',
@@ -156,7 +159,7 @@ function seedInitialData(): PersistedLocalData {
         durationType: 'Weekly',
         targetValue: 3,
         unit: 'sessions',
-        startDate: now.slice(0, 10),
+        startDate: todayLocal,
         targetDate: null,
         completed: false,
         archived: false,
@@ -494,6 +497,13 @@ export const StepwiseBridge = {
   async snoozeReminder(reminderId: string, snoozedUntil: string): Promise<void> {
     if (isTauriRuntime()) {
       await invoke('snooze_reminder', { reminderId, snoozedUntil });
+    }
+  },
+
+  async updateReminder(reminderId: string, input: UpdateReminderInput): Promise<void> {
+    const validated = CreateReminderInputSchema.parse(input);
+    if (isTauriRuntime()) {
+      await invoke('update_reminder', { reminderId, input: validated });
     }
   },
 

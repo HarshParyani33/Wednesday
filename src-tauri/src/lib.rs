@@ -222,7 +222,10 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &gaming_item, &quit_item])?;
 
+            let tray_icon = tauri::include_image!("icons/tray-icon.png");
             let _tray = TrayIconBuilder::new()
+                .icon(tray_icon)
+                .tooltip("PACE — Progress at your own pace")
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
@@ -354,6 +357,7 @@ pub fn run() {
             commands::get_data_location,
             commands::list_reminders,
             commands::create_reminder,
+            commands::update_reminder,
             commands::snooze_reminder,
             commands::cancel_reminder,
             commands::reconcile_reminders,

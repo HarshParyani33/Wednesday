@@ -295,6 +295,16 @@ pub struct CreateReminderInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateReminderInput {
+    pub task_id: Option<String>,
+    pub title: String,
+    pub kind: String,
+    pub trigger_at: String,
+    pub recurrence_rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GuardianSettings {
     pub low_memory_enter_mb: u64,
     pub low_memory_exit_mb: u64,

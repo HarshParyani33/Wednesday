@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Cpu, Download, FolderOpen, Gamepad2, Info, Moon, RotateCcw, Sun } from 'lucide-react';
 import { StepwiseBridge } from '../lib/bridge';
 import { useStepwiseStore } from '../store/useStepwiseStore';
+import { PaceLogo } from './PaceLogo';
 
 export function SettingsPanel() {
   const theme = useStepwiseStore((s) => s.theme);
@@ -328,9 +329,12 @@ export function SettingsPanel() {
       </section>
 
       <section className="pace-card p-4 text-xs">
-        <div className="mb-2 flex items-center gap-2">
-          <Info className="h-4 w-4" style={{ color: 'var(--sw-accent)' }} aria-hidden="true" />
-          <h2 className="text-sm font-semibold">About PACE</h2>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Info className="h-4 w-4" style={{ color: 'var(--sw-accent)' }} aria-hidden="true" />
+            <h2 className="text-sm font-semibold">About PACE</h2>
+          </div>
+          <PaceLogo variant="full" className="h-9 w-auto" />
         </div>
         <p className="font-medium">PACE — Progress at your own pace.</p>
         <p className="mt-1" style={{ color: 'var(--sw-muted)' }}>

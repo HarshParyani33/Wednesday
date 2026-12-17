@@ -204,6 +204,8 @@ export interface CreateReminderInput {
   recurrenceRule: RecurrenceRule | null;
 }
 
+export type UpdateReminderInput = CreateReminderInput;
+
 export interface GuardianSettings {
   lowMemoryEnterMb: number;
   lowMemoryExitMb: number;

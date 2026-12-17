@@ -14,6 +14,7 @@ import { BacklogPanel } from './components/BacklogPanel';
 import { CompactWidget } from './components/CompactWidget';
 import { GoalsPanel, ProgressPanel } from './components/GoalsAndProgressPanel';
 import { HomeDashboard } from './components/HomeDashboard';
+import { PaceLogo } from './components/PaceLogo';
 import { SchedulerPanel } from './components/SchedulerPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TaskListPanel } from './components/TaskListPanel';
@@ -64,6 +65,23 @@ export default function App() {
   const lowResource = telemetry.guardianState !== 'Normal' || telemetry.gamingModeActive;
   const rootClass = `min-h-screen ${theme === 'light' ? 'theme-light' : ''}`;
 
+  if (!initialized) {
+    return (
+      <div
+        data-low-resource={lowResource ? 'true' : 'false'}
+        className={`${rootClass} flex min-h-screen flex-col items-center justify-center gap-3 p-6`}
+        style={{ backgroundColor: 'var(--sw-bg)', color: 'var(--sw-text)' }}
+        role="status"
+        aria-live="polite"
+      >
+        <PaceLogo variant="full" className="h-14 w-auto" />
+        <p className="text-xs" style={{ color: 'var(--sw-muted)' }}>
+          Loading your workspace...
+        </p>
+      </div>
+    );
+  }
+
   if (widgetCompact) {
     return (
       <div
@@ -89,12 +107,10 @@ export default function App() {
         style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
       >
         <div>
-          <div className="mb-5 flex items-center justify-between">
-            <div>
-              <h1 className="text-base font-bold tracking-tight">PACE</h1>
-              <p className="text-[11px]" style={{ color: 'var(--sw-muted)' }}>
-                Progress at your own pace
-              </p>
+          <div className="mb-5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h1 className="sr-only">PACE</h1>
+              <PaceLogo variant="full" className="h-9 w-auto max-w-[132px]" />
             </div>
             <button
               type="button"
@@ -164,13 +180,16 @@ export default function App() {
               className="pace-card flex flex-wrap items-center justify-between gap-3 p-4"
               style={{ borderColor: 'var(--sw-accent)' }}
             >
-              <div>
-                <p className="text-xs font-semibold" style={{ color: 'var(--sw-accent)' }}>
-                  Welcome to PACE — Plan. Act. Celebrate. Evolve.
-                </p>
-                <p className="mt-0.5 text-xs" style={{ color: 'var(--sw-muted)' }}>
-                  Organize tasks by energy and capacity without rigid schedules or guilt.
-                </p>
+              <div className="flex items-center gap-3">
+                <PaceLogo variant="symbol" className="h-8 w-8 shrink-0" decorative />
+                <div>
+                  <p className="text-xs font-semibold" style={{ color: 'var(--sw-accent)' }}>
+                    Welcome to PACE — Plan. Act. Celebrate. Evolve.
+                  </p>
+                  <p className="mt-0.5 text-xs" style={{ color: 'var(--sw-muted)' }}>
+                    Organize tasks by energy and capacity without rigid schedules or guilt.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"

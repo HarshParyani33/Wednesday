@@ -11,7 +11,7 @@ use crate::guardian::ResourceGuardian;
 use crate::models::{
     AppPreferences, CreateGoalInput, CreateReminderInput, CreateRewardInput, CreateTaskInput, Goal,
     GuardianSettings, GuardianState, PrioritySuggestion, ReconcileReport, Reflection, Reminder,
-    Reward, Subtask, SystemTelemetry, Task, UpdateTaskInput,
+    Reward, Subtask, SystemTelemetry, Task, UpdateReminderInput, UpdateTaskInput,
 };
 use crate::windows::{self, ReminderScheduler, WindowsReminderScheduler};
 
@@ -150,6 +150,33 @@ pub fn snooze_reminder_with_scheduler(
             &prev.sync_state,
             prev.last_sync_error.as_deref(),
         );
+        return Err(err);
+    }
+    db.set_reminder_sync_state(reminder_id, "Synced", None)?;
+    Ok(())
+}
+
+pub fn update_reminder_with_scheduler(
+    db: &Database,
+    scheduler: &dyn ReminderScheduler,
+    exe_path: &str,
+    reminder_id: &str,
+    input: UpdateReminderInput,
+) -> AppResult<()> {
+    let (sd, st) = windows::format_trigger_for_schtasks(&input.trigger_at).ok_or_else(|| {
+        AppError::Validation("Invalid triggerAt timestamp for Windows Task Scheduler".into())
+    })?;
+    let prev = db.get_reminder(reminder_id)?;
+    db.update_reminder(reminder_id, input)?;
+    db.set_reminder_sync_state(reminder_id, "PendingRegister", None)?;
+    if let Err(err) = scheduler.register(reminder_id, exe_path, &sd, &st) {
+        let err_str = err.to_string();
+        if let Err(rb_err) = db.restore_full_reminder(&prev) {
+            let _ = db.set_reminder_sync_state(reminder_id, "SyncFailed", Some(&err_str));
+            return Err(AppError::Windows(format!(
+                "Update scheduler failed ({err_str}) and SQLite revert failed ({rb_err}); marked SyncFailed"
+            )));
+        }
         return Err(err);
     }
     db.set_reminder_sync_state(reminder_id, "Synced", None)?;
@@ -430,6 +457,23 @@ pub fn snooze_reminder(
         &exe.to_string_lossy(),
         &reminder_id,
         &snoozed_until,
+    )
+}
+
+#[tauri::command]
+pub fn update_reminder(
+    state: State<'_, AppState>,
+    reminder_id: String,
+    input: UpdateReminderInput,
+) -> AppResult<()> {
+    let exe = std::env::current_exe()?;
+    let scheduler = WindowsReminderScheduler;
+    update_reminder_with_scheduler(
+        &state.db,
+        &scheduler,
+        &exe.to_string_lossy(),
+        &reminder_id,
+        input,
     )
 }
 
@@ -774,6 +818,25 @@ mod tests {
             after_failed_snooze.trigger_at,
             "2026-12-18T10:00:00+00:00".replace("+00:00", "Z")
         );
+
+        // 3b. Update failure must revert SQLite title, kind, and trigger_at
+        let update_err = update_reminder_with_scheduler(
+            &db,
+            &scheduler,
+            "pace.exe",
+            &rem.id,
+            UpdateReminderInput {
+                task_id: None,
+                title: "Should revert".into(),
+                kind: "Recurring".into(),
+                trigger_at: "2026-12-19T12:00:00Z".into(),
+                recurrence_rule: Some("daily".into()),
+            },
+        );
+        assert!(update_err.is_err());
+        let after_failed_update = db.get_reminder(&rem.id).expect("get");
+        assert_eq!(after_failed_update.title, "Persisted");
+        assert_eq!(after_failed_update.kind, "OneTime");
 
         // 4. Cancel failure must keep SQLite Scheduled
         let cancel_err = cancel_reminder_with_scheduler(&db, &scheduler, &rem.id);

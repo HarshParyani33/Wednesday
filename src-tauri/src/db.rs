@@ -7,7 +7,8 @@ use rusqlite::{params, Connection, OpenFlags};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AppPreferences, CreateGoalInput, CreateReminderInput, CreateRewardInput, CreateTaskInput, Goal,
-    GuardianSettings, Reflection, Reminder, Reward, Subtask, Task, UpdateTaskInput,
+    GuardianSettings, Reflection, Reminder, Reward, Subtask, Task, UpdateReminderInput,
+    UpdateTaskInput,
 };
 
 pub struct Database {
@@ -1015,6 +1016,88 @@ impl Database {
         if rows == 0 {
             return Err(AppError::NotFound(format!("Reminder {reminder_id}")));
         }
+        Ok(())
+    }
+
+    pub fn update_reminder(&self, reminder_id: &str, input: UpdateReminderInput) -> AppResult<()> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(AppError::Validation(
+                "Reminder title cannot be empty".into(),
+            ));
+        }
+        if !matches!(
+            input.kind.as_str(),
+            "OneTime" | "Recurring" | "Deadline" | "FollowUp"
+        ) {
+            return Err(AppError::Validation(format!(
+                "Invalid reminder kind: {}",
+                input.kind
+            )));
+        }
+        DateTime::parse_from_rfc3339(&input.trigger_at)
+            .map_err(|_| AppError::Validation("Invalid trigger_at RFC3339 timestamp".into()))?;
+        if input.kind == "Recurring" {
+            match input.recurrence_rule.as_deref() {
+                Some("hourly" | "daily" | "weekly") => {}
+                other => {
+                    return Err(AppError::Validation(format!(
+                        "Recurring reminder requires 'hourly', 'daily', or 'weekly' rule (got: {other:?})"
+                    )));
+                }
+            }
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute(
+            "UPDATE reminders
+             SET task_id = ?1, title = ?2, kind = ?3, trigger_at = ?4, recurrence_rule = ?5,
+                 snoozed_until = NULL, status = 'Scheduled', delivery_state = 'Pending',
+                 last_delivery_error = NULL
+             WHERE id = ?6",
+            params![
+                input.task_id,
+                title,
+                input.kind,
+                input.trigger_at,
+                input.recurrence_rule,
+                reminder_id
+            ],
+        )?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Reminder {reminder_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn restore_full_reminder(&self, prev: &Reminder) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE reminders
+             SET task_id = ?1, title = ?2, kind = ?3, trigger_at = ?4, recurrence_rule = ?5,
+                 snoozed_until = ?6, status = ?7, sync_state = ?8, last_sync_error = ?9,
+                 delivery_state = ?10, last_delivery_error = ?11
+             WHERE id = ?12",
+            params![
+                prev.task_id,
+                prev.title,
+                prev.kind,
+                prev.trigger_at,
+                prev.recurrence_rule,
+                prev.snoozed_until,
+                prev.status,
+                prev.sync_state,
+                prev.last_sync_error,
+                prev.delivery_state,
+                prev.last_delivery_error,
+                prev.id
+            ],
+        )?;
         Ok(())
     }
 

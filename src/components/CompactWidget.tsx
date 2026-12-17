@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Bell, CheckSquare, Maximize2, Pin, Plus, Square } from 'lucide-react';
 import { useStepwiseStore } from '../store/useStepwiseStore';
+import { PaceLogo } from './PaceLogo';
 
 export function CompactWidget() {
   const tasks = useStepwiseStore((s) => s.tasks);
@@ -57,7 +58,8 @@ export function CompactWidget() {
       {/* Draggable Header */}
       <div>
         <div data-tauri-drag-region className="mb-2 flex items-center justify-between gap-2">
-          <div data-tauri-drag-region className="min-w-0">
+          <div data-tauri-drag-region className="flex min-w-0 items-center gap-1.5">
+            <PaceLogo variant="symbol" className="h-4 w-4 shrink-0" decorative />
             <p
               data-tauri-drag-region
               className="text-[11px] font-medium uppercase tracking-wider"
