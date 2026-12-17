@@ -171,6 +171,18 @@ pub struct Reminder {
     pub status: String,
     pub last_fired_at: Option<String>,
     pub created_at: String,
+    pub sync_state: String,
+    pub last_sync_error: Option<String>,
+    pub delivery_state: String,
+    pub last_delivery_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileReport {
+    pub synced: usize,
+    pub cancelled: usize,
+    pub failures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

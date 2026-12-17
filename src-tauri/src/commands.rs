@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 use crate::guardian::ResourceGuardian;
 use crate::models::{
     CreateReminderInput, CreateTaskInput, Goal, GuardianSettings, GuardianState,
-    PrioritySuggestion, Reflection, Reminder, Subtask, SystemTelemetry, Task,
+    PrioritySuggestion, ReconcileReport, Reflection, Reminder, Subtask, SystemTelemetry, Task,
 };
 use crate::windows::{self, ReminderScheduler, WindowsReminderScheduler};
 
@@ -24,35 +24,71 @@ pub struct AppState {
 pub const KNOWN_GAME_PROCESSES: &[&str] =
     &["VALORANT-Win64-Shipping.exe", "cs2.exe", "eldenring.exe"];
 
-pub fn reconcile_all_reminders(db: &Database) {
-    if let Ok(exe) = std::env::current_exe() {
-        let scheduler = WindowsReminderScheduler;
-        let _ = reconcile_reminders_with_scheduler(db, &scheduler, &exe.to_string_lossy());
-    }
+pub fn reconcile_all_reminders(db: &Database) -> AppResult<ReconcileReport> {
+    let exe = std::env::current_exe()?;
+    let scheduler = WindowsReminderScheduler;
+    reconcile_reminders_with_scheduler(db, &scheduler, &exe.to_string_lossy())
 }
 
 pub fn reconcile_reminders_with_scheduler(
     db: &Database,
     scheduler: &dyn ReminderScheduler,
     exe_path: &str,
-) -> AppResult<usize> {
+) -> AppResult<ReconcileReport> {
     let reminders = db.list_reminders()?;
-    let mut synced = 0usize;
+    let mut report = ReconcileReport::default();
+
     for rem in reminders {
         match rem.status.as_str() {
             "Scheduled" | "Snoozed" => {
                 if let Some((sd, st)) = windows::format_trigger_for_schtasks(&rem.trigger_at) {
-                    scheduler.register(&rem.id, exe_path, &sd, &st)?;
-                    synced += 1;
+                    match scheduler.register(&rem.id, exe_path, &sd, &st) {
+                        Ok(()) => {
+                            if let Err(e) = db.set_reminder_sync_state(&rem.id, "Synced", None) {
+                                report
+                                    .failures
+                                    .push(format!("{}: DB sync update failed: {e}", rem.id));
+                            } else {
+                                report.synced += 1;
+                            }
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let _ = db.set_reminder_sync_state(&rem.id, "SyncFailed", Some(&msg));
+                            report.failures.push(format!("{}: {msg}", rem.id));
+                        }
+                    }
+                } else {
+                    let msg = format!("Invalid triggerAt timestamp: {}", rem.trigger_at);
+                    let _ = db.set_reminder_sync_state(&rem.id, "SyncFailed", Some(&msg));
+                    report.failures.push(format!("{}: {msg}", rem.id));
                 }
             }
-            "Cancelled" | "Fired" => {
-                let _ = scheduler.cancel(&rem.id);
+            "Cancelled" | "Fired" => match scheduler.cancel(&rem.id) {
+                Ok(()) => {
+                    if let Err(e) = db.set_reminder_sync_state(&rem.id, "Synced", None) {
+                        report
+                            .failures
+                            .push(format!("{}: DB sync update failed: {e}", rem.id));
+                    } else {
+                        report.cancelled += 1;
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let _ = db.set_reminder_sync_state(&rem.id, "PendingCancel", Some(&msg));
+                    report.failures.push(format!("{}: {msg}", rem.id));
+                }
+            },
+            other => {
+                report
+                    .failures
+                    .push(format!("{}: Unknown status '{other}'", rem.id));
             }
-            _ => {}
         }
     }
-    Ok(synced)
+
+    Ok(report)
 }
 
 pub fn create_reminder_with_scheduler(
@@ -64,11 +100,20 @@ pub fn create_reminder_with_scheduler(
     let (sd, st) = windows::format_trigger_for_schtasks(&input.trigger_at).ok_or_else(|| {
         AppError::Validation("Invalid triggerAt timestamp for Windows Task Scheduler".into())
     })?;
-    let rem = db.create_reminder(input)?;
+    let mut rem = db.create_reminder(input)?;
+    db.set_reminder_sync_state(&rem.id, "PendingRegister", None)?;
     if let Err(err) = scheduler.register(&rem.id, exe_path, &sd, &st) {
-        let _ = db.delete_reminder_record(&rem.id);
+        let err_str = err.to_string();
+        if let Err(rb_err) = db.delete_reminder_record(&rem.id) {
+            let _ = db.set_reminder_sync_state(&rem.id, "SyncFailed", Some(&err_str));
+            return Err(AppError::Windows(format!(
+                "Scheduler failed ({err_str}) and SQLite rollback also failed ({rb_err}); marked SyncFailed for recovery"
+            )));
+        }
         return Err(err);
     }
+    db.set_reminder_sync_state(&rem.id, "Synced", None)?;
+    rem.sync_state = "Synced".into();
     Ok(rem)
 }
 
@@ -84,15 +129,28 @@ pub fn snooze_reminder_with_scheduler(
     })?;
     let prev = db.get_reminder(reminder_id)?;
     db.snooze_reminder(reminder_id, snoozed_until)?;
+    db.set_reminder_sync_state(reminder_id, "PendingRegister", None)?;
     if let Err(err) = scheduler.register(reminder_id, exe_path, &sd, &st) {
-        let _ = db.restore_reminder_state(
+        let err_str = err.to_string();
+        if let Err(rb_err) = db.restore_reminder_state(
             reminder_id,
             &prev.status,
             &prev.trigger_at,
             prev.snoozed_until.as_deref(),
+        ) {
+            let _ = db.set_reminder_sync_state(reminder_id, "SyncFailed", Some(&err_str));
+            return Err(AppError::Windows(format!(
+                "Snooze scheduler failed ({err_str}) and SQLite revert failed ({rb_err}); marked SyncFailed"
+            )));
+        }
+        let _ = db.set_reminder_sync_state(
+            reminder_id,
+            &prev.sync_state,
+            prev.last_sync_error.as_deref(),
         );
         return Err(err);
     }
+    db.set_reminder_sync_state(reminder_id, "Synced", None)?;
     Ok(())
 }
 
@@ -101,9 +159,13 @@ pub fn cancel_reminder_with_scheduler(
     scheduler: &dyn ReminderScheduler,
     reminder_id: &str,
 ) -> AppResult<()> {
-    // Cancel in Windows Task Scheduler first so a failure never marks SQLite Cancelled while an OS task stays active.
-    scheduler.cancel(reminder_id)?;
+    if let Err(err) = scheduler.cancel(reminder_id) {
+        let msg = err.to_string();
+        let _ = db.set_reminder_sync_state(reminder_id, "PendingCancel", Some(&msg));
+        return Err(err);
+    }
     db.cancel_reminder(reminder_id)?;
+    db.set_reminder_sync_state(reminder_id, "Synced", None)?;
     Ok(())
 }
 
@@ -125,8 +187,14 @@ pub fn collect_telemetry_snapshot(app: &AppHandle, state: &AppState) -> AppResul
     let gaming_mode_active = manual_gaming || detected_game.is_some();
 
     if guardian_state == GuardianState::Critical {
-        reconcile_all_reminders(&state.db);
-        let _ = state.db.flush();
+        if let Err(e) = reconcile_all_reminders(&state.db) {
+            crate::log_event(&format!(
+                "Critical shutdown reminder reconciliation failed: {e}"
+            ));
+        }
+        if let Err(e) = state.db.flush() {
+            crate::log_event(&format!("Critical shutdown WAL flush failed: {e}"));
+        }
         app.exit(0);
     }
 
@@ -400,6 +468,11 @@ pub fn list_backups(state: State<'_, AppState>) -> AppResult<Vec<String>> {
 }
 
 #[tauri::command]
+pub fn reconcile_reminders(state: State<'_, AppState>) -> AppResult<ReconcileReport> {
+    reconcile_all_reminders(&state.db)
+}
+
+#[tauri::command]
 pub fn restore_backup(state: State<'_, AppState>, backup_path: String) -> AppResult<String> {
     let ts = Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let pre_restore_path = state
@@ -409,7 +482,19 @@ pub fn restore_backup(state: State<'_, AppState>, backup_path: String) -> AppRes
     state
         .db
         .restore_from_path(std::path::Path::new(&backup_path), &pre_restore_path)?;
-    reconcile_all_reminders(&state.db);
+    match reconcile_all_reminders(&state.db) {
+        Ok(report) if !report.failures.is_empty() => {
+            crate::log_event(&format!(
+                "Post-restore reminder reconciliation had {} failure(s): {}",
+                report.failures.len(),
+                report.failures.join("; ")
+            ));
+        }
+        Err(e) => {
+            crate::log_event(&format!("Post-restore reminder reconciliation failed: {e}"));
+        }
+        _ => {}
+    }
     Ok(pre_restore_path.to_string_lossy().to_string())
 }
 
@@ -520,6 +605,74 @@ mod tests {
         scheduler.fail_cancel.store(false, Ordering::SeqCst);
         cancel_reminder_with_scheduler(&db, &scheduler, &rem.id).expect("cancel succeeds");
         assert_eq!(db.get_reminder(&rem.id).expect("get").status, "Cancelled");
+
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn reconcile_isolates_failures_and_recovers_on_retry() {
+        let tmp = std::env::temp_dir().join(format!("wednesday_rec_{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).expect("open db");
+
+        struct SelectiveScheduler {
+            fail_id: String,
+            fail_active: AtomicBool,
+        }
+
+        impl ReminderScheduler for SelectiveScheduler {
+            fn register(&self, id: &str, _: &str, _: &str, _: &str) -> AppResult<()> {
+                if self.fail_active.load(Ordering::SeqCst) && id == self.fail_id {
+                    return Err(AppError::Windows("Transient schtasks failure".into()));
+                }
+                Ok(())
+            }
+            fn cancel(&self, _: &str) -> AppResult<()> {
+                Ok(())
+            }
+        }
+
+        let r1 = db
+            .create_reminder(CreateReminderInput {
+                task_id: None,
+                title: "First".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-18T10:00:00Z".into(),
+                recurrence_rule: None,
+            })
+            .expect("r1");
+        let r2 = db
+            .create_reminder(CreateReminderInput {
+                task_id: None,
+                title: "Second".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-18T11:00:00Z".into(),
+                recurrence_rule: None,
+            })
+            .expect("r2");
+
+        let scheduler = SelectiveScheduler {
+            fail_id: r1.id.clone(),
+            fail_active: AtomicBool::new(true),
+        };
+
+        // r1 fails, but r2 must still be synced
+        let report =
+            reconcile_reminders_with_scheduler(&db, &scheduler, "wednesday.exe").expect("report");
+        assert_eq!(report.synced, 1);
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(
+            db.get_reminder(&r1.id).expect("r1").sync_state,
+            "SyncFailed"
+        );
+        assert_eq!(db.get_reminder(&r2.id).expect("r2").sync_state, "Synced");
+
+        // Retry after transient failure clears -> r1 recovers to Synced
+        scheduler.fail_active.store(false, Ordering::SeqCst);
+        let retry_report =
+            reconcile_reminders_with_scheduler(&db, &scheduler, "wednesday.exe").expect("retry");
+        assert_eq!(retry_report.synced, 2);
+        assert!(retry_report.failures.is_empty());
+        assert_eq!(db.get_reminder(&r1.id).expect("r1").sync_state, "Synced");
 
         let _ = std::fs::remove_file(tmp);
     }

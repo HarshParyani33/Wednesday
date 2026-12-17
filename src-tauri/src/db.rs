@@ -43,19 +43,28 @@ impl Database {
             );",
         )?;
 
-        let applied: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = '0001_initial')",
-            [],
-            |row| row.get(0),
-        )?;
-
-        if !applied {
-            let sql = include_str!("../migrations/0001_initial.sql");
-            conn.execute_batch(sql)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params!["0001_initial", Utc::now().to_rfc3339()],
+        for (version, sql) in [
+            (
+                "0001_initial",
+                include_str!("../migrations/0001_initial.sql"),
+            ),
+            (
+                "0002_reminder_sync_and_delivery",
+                include_str!("../migrations/0002_reminder_sync_and_delivery.sql"),
+            ),
+        ] {
+            let applied: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+                params![version],
+                |row| row.get(0),
             )?;
+            if !applied {
+                conn.execute_batch(sql)?;
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                    params![version, Utc::now().to_rfc3339()],
+                )?;
+            }
         }
         Ok(())
     }
@@ -294,23 +303,11 @@ impl Database {
             .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status, last_fired_at, created_at
+            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status,
+                    last_fired_at, created_at, sync_state, last_sync_error, delivery_state, last_delivery_error
              FROM reminders ORDER BY trigger_at ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Reminder {
-                id: r.get(0)?,
-                task_id: r.get(1)?,
-                title: r.get(2)?,
-                kind: r.get(3)?,
-                trigger_at: r.get(4)?,
-                recurrence_rule: r.get(5)?,
-                snoozed_until: r.get(6)?,
-                status: r.get(7)?,
-                last_fired_at: r.get(8)?,
-                created_at: r.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map([], row_to_reminder)?;
 
         let mut reminders = Vec::new();
         for rem in rows {
@@ -319,46 +316,41 @@ impl Database {
         Ok(reminders)
     }
 
-    pub fn fire_reminder_if_due(&self, reminder_id: &str) -> AppResult<Option<Reminder>> {
-        self.fire_reminder_if_due_at(reminder_id, Utc::now())
+    pub fn claim_due_reminder_for_delivery(
+        &self,
+        reminder_id: &str,
+    ) -> AppResult<Option<Reminder>> {
+        self.claim_due_reminder_for_delivery_at(reminder_id, Utc::now())
     }
 
-    pub fn fire_reminder_if_due_at(
+    pub fn claim_due_reminder_for_delivery_at(
         &self,
         reminder_id: &str,
         now_dt: DateTime<Utc>,
     ) -> AppResult<Option<Reminder>> {
-        let now = now_dt.to_rfc3339();
         let mut conn = self
             .conn
             .lock()
             .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
 
         let tx = conn.transaction()?;
-        let reminder: Option<Reminder> = tx
-            .query_row(
-                "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status, last_fired_at, created_at
-                 FROM reminders WHERE id = ?1",
-                params![reminder_id],
-                |r| {
-                    Ok(Reminder {
-                        id: r.get(0)?,
-                        task_id: r.get(1)?,
-                        title: r.get(2)?,
-                        kind: r.get(3)?,
-                        trigger_at: r.get(4)?,
-                        recurrence_rule: r.get(5)?,
-                        snoozed_until: r.get(6)?,
-                        status: r.get(7)?,
-                        last_fired_at: r.get(8)?,
-                        created_at: r.get(9)?,
-                    })
-                },
-            )
-            .ok();
+        let reminder: Option<Reminder> = match tx.query_row(
+            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status,
+                    last_fired_at, created_at, sync_state, last_sync_error, delivery_state, last_delivery_error
+             FROM reminders WHERE id = ?1",
+            params![reminder_id],
+            row_to_reminder,
+        ) {
+            Ok(rem) => Some(rem),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(e.into()),
+        };
 
-        if let Some(rem) = reminder {
-            if rem.status == "Cancelled" || rem.status == "Fired" {
+        if let Some(mut rem) = reminder {
+            if rem.status == "Cancelled"
+                || rem.status == "Fired"
+                || rem.delivery_state == "DeliveryAttempted"
+            {
                 return Ok(None);
             }
 
@@ -368,40 +360,105 @@ impl Database {
                 })?
                 .with_timezone(&Utc);
 
-            // Prevent early execution: only fire when trigger_at <= now.
+            // Prevent early execution: only claim when trigger_at <= now.
             if trigger_dt > now_dt {
                 return Ok(None);
             }
 
-            if rem.kind == "Recurring" {
-                let next_trigger = compute_next_future_recurrence(
-                    trigger_dt,
-                    now_dt,
-                    rem.recurrence_rule.as_deref(),
-                )?;
-                tx.execute(
-                    "UPDATE reminders SET status = 'Scheduled', trigger_at = ?1, snoozed_until = NULL, last_fired_at = ?2 WHERE id = ?3",
-                    params![next_trigger, now, reminder_id],
-                )?;
-                tx.commit()?;
-                let mut updated = rem;
-                updated.status = "Scheduled".into();
-                updated.trigger_at = next_trigger;
-                updated.snoozed_until = None;
-                updated.last_fired_at = Some(now);
-                return Ok(Some(updated));
-            }
             tx.execute(
-                "UPDATE reminders SET status = 'Fired', last_fired_at = ?1 WHERE id = ?2",
-                params![now, reminder_id],
+                "UPDATE reminders SET delivery_state = 'DeliveryAttempted', last_delivery_error = NULL WHERE id = ?1",
+                params![reminder_id],
             )?;
             tx.commit()?;
-            let mut fired = rem;
-            fired.status = "Fired".into();
-            fired.last_fired_at = Some(now);
-            return Ok(Some(fired));
+            rem.delivery_state = "DeliveryAttempted".into();
+            rem.last_delivery_error = None;
+            return Ok(Some(rem));
         }
 
+        Ok(None)
+    }
+
+    pub fn mark_reminder_delivered_at(
+        &self,
+        reminder_id: &str,
+        now_dt: DateTime<Utc>,
+    ) -> AppResult<Reminder> {
+        let now = now_dt.to_rfc3339();
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let tx = conn.transaction()?;
+        let mut rem = tx.query_row(
+            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status,
+                    last_fired_at, created_at, sync_state, last_sync_error, delivery_state, last_delivery_error
+             FROM reminders WHERE id = ?1",
+            params![reminder_id],
+            row_to_reminder,
+        )?;
+
+        if rem.kind == "Recurring" {
+            let trigger_dt = DateTime::parse_from_rfc3339(&rem.trigger_at)
+                .map_err(|_| {
+                    AppError::Validation(format!("Invalid trigger_at: {}", rem.trigger_at))
+                })?
+                .with_timezone(&Utc);
+            let next_trigger =
+                compute_next_future_recurrence(trigger_dt, now_dt, rem.recurrence_rule.as_deref())?;
+            tx.execute(
+                "UPDATE reminders SET status = 'Scheduled', trigger_at = ?1, snoozed_until = NULL,
+                        last_fired_at = ?2, delivery_state = 'Pending', last_delivery_error = NULL
+                 WHERE id = ?3",
+                params![next_trigger, now, reminder_id],
+            )?;
+            tx.commit()?;
+            rem.status = "Scheduled".into();
+            rem.trigger_at = next_trigger;
+            rem.snoozed_until = None;
+            rem.last_fired_at = Some(now);
+            rem.delivery_state = "Pending".into();
+            rem.last_delivery_error = None;
+            return Ok(rem);
+        }
+
+        tx.execute(
+            "UPDATE reminders SET status = 'Fired', last_fired_at = ?1,
+                    delivery_state = 'Delivered', last_delivery_error = NULL
+             WHERE id = ?2",
+            params![now, reminder_id],
+        )?;
+        tx.commit()?;
+        rem.status = "Fired".into();
+        rem.last_fired_at = Some(now);
+        rem.delivery_state = "Delivered".into();
+        rem.last_delivery_error = None;
+        Ok(rem)
+    }
+
+    pub fn mark_reminder_delivery_failed(&self, reminder_id: &str, error: &str) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE reminders SET delivery_state = 'Failed', last_delivery_error = ?1 WHERE id = ?2",
+            params![error, reminder_id],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn fire_reminder_if_due_at(
+        &self,
+        reminder_id: &str,
+        now_dt: DateTime<Utc>,
+    ) -> AppResult<Option<Reminder>> {
+        if self
+            .claim_due_reminder_for_delivery_at(reminder_id, now_dt)?
+            .is_some()
+        {
+            return Ok(Some(self.mark_reminder_delivered_at(reminder_id, now_dt)?));
+        }
         Ok(None)
     }
 
@@ -648,6 +705,10 @@ impl Database {
             status: "Scheduled".into(),
             last_fired_at: None,
             created_at: now,
+            sync_state: "Synced".into(),
+            last_sync_error: None,
+            delivery_state: "Pending".into(),
+            last_delivery_error: None,
         })
     }
 
@@ -687,25 +748,30 @@ impl Database {
             .lock()
             .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
         conn.query_row(
-            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status, last_fired_at, created_at
+            "SELECT id, task_id, title, kind, trigger_at, recurrence_rule, snoozed_until, status,
+                    last_fired_at, created_at, sync_state, last_sync_error, delivery_state, last_delivery_error
              FROM reminders WHERE id = ?1",
             params![reminder_id],
-            |r| {
-                Ok(Reminder {
-                    id: r.get(0)?,
-                    task_id: r.get(1)?,
-                    title: r.get(2)?,
-                    kind: r.get(3)?,
-                    trigger_at: r.get(4)?,
-                    recurrence_rule: r.get(5)?,
-                    snoozed_until: r.get(6)?,
-                    status: r.get(7)?,
-                    last_fired_at: r.get(8)?,
-                    created_at: r.get(9)?,
-                })
-            },
+            row_to_reminder,
         )
         .map_err(|_| AppError::NotFound(format!("Reminder {reminder_id}")))
+    }
+
+    pub fn set_reminder_sync_state(
+        &self,
+        reminder_id: &str,
+        sync_state: &str,
+        last_sync_error: Option<&str>,
+    ) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE reminders SET sync_state = ?1, last_sync_error = ?2 WHERE id = ?3",
+            params![sync_state, last_sync_error, reminder_id],
+        )?;
+        Ok(())
     }
 
     pub fn delete_reminder_record(&self, reminder_id: &str) -> AppResult<()> {
@@ -926,6 +992,84 @@ fn compute_next_future_recurrence(
     Ok(next.to_rfc3339())
 }
 
+fn row_to_reminder(r: &rusqlite::Row<'_>) -> rusqlite::Result<Reminder> {
+    Ok(Reminder {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        title: r.get(2)?,
+        kind: r.get(3)?,
+        trigger_at: r.get(4)?,
+        recurrence_rule: r.get(5)?,
+        snoozed_until: r.get(6)?,
+        status: r.get(7)?,
+        last_fired_at: r.get(8)?,
+        created_at: r.get(9)?,
+        sync_state: r.get(10)?,
+        last_sync_error: r.get(11)?,
+        delivery_state: r.get(12)?,
+        last_delivery_error: r.get(13)?,
+    })
+}
+
+/// Safely migrates an existing legacy STEPWISE SQLite database (including WAL/SHM) to `target_db`.
+/// Preserves the original legacy database, validates destination integrity, and cleans up partial staging files on error.
+pub fn migrate_legacy_database(legacy_db: &Path, target_db: &Path) -> AppResult<()> {
+    if target_db.exists() || !legacy_db.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = target_db.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let staging = target_db.with_extension("db.migrating");
+    if staging.exists() {
+        std::fs::remove_file(&staging)?;
+    }
+
+    // Open legacy DB, checkpoint WAL so all committed transactions are consolidated, then use SQLite Backup API.
+    let src_conn = Connection::open(legacy_db).map_err(|e| {
+        AppError::Validation(format!(
+            "Failed to open legacy database {}: {e}",
+            legacy_db.display()
+        ))
+    })?;
+    let _ = src_conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
+    let mut dst_conn = Connection::open(&staging).map_err(|e| {
+        AppError::Validation(format!(
+            "Failed to create migration staging database {}: {e}",
+            staging.display()
+        ))
+    })?;
+
+    {
+        let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)?;
+        if let Err(e) = backup.run_to_completion(5, std::time::Duration::from_millis(50), None) {
+            drop(backup);
+            drop(dst_conn);
+            let _ = std::fs::remove_file(&staging);
+            return Err(AppError::Database(e));
+        }
+    }
+
+    let integrity: String = dst_conn
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .map_err(|e| {
+            AppError::Validation(format!("Migrated database integrity check failed: {e}"))
+        })?;
+    if integrity != "ok" {
+        drop(dst_conn);
+        let _ = std::fs::remove_file(&staging);
+        return Err(AppError::Validation(format!(
+            "Migrated database integrity check returned '{integrity}'"
+        )));
+    }
+
+    drop(dst_conn);
+    std::fs::rename(&staging, target_db)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,6 +1250,104 @@ mod tests {
         let restored = db.list_tasks().expect("list restored");
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].title, "Original Task");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delivery_lifecycle_tracks_attempts_failures_and_prevents_duplicates() {
+        let tmp = std::env::temp_dir().join(format!("wednesday_deliv_{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).expect("open db");
+        let now = DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+            .expect("parse")
+            .with_timezone(&Utc);
+
+        let rem = db
+            .create_reminder(CreateReminderInput {
+                task_id: None,
+                title: "Deliver test".into(),
+                kind: "OneTime".into(),
+                trigger_at: "2026-12-17T09:55:00Z".into(),
+                recurrence_rule: None,
+            })
+            .expect("create");
+
+        // Claim for delivery -> DeliveryAttempted (still not Fired!)
+        let claimed = db
+            .claim_due_reminder_for_delivery_at(&rem.id, now)
+            .expect("claim")
+            .expect("some");
+        assert_eq!(claimed.delivery_state, "DeliveryAttempted");
+        assert_eq!(db.get_reminder(&rem.id).expect("get").status, "Scheduled");
+
+        // Concurrent/duplicate claim while DeliveryAttempted must return None
+        assert!(db
+            .claim_due_reminder_for_delivery_at(&rem.id, now)
+            .expect("dup claim")
+            .is_none());
+
+        // Simulated toast failure marks Failed and preserves Scheduled status for inspection/retry
+        db.mark_reminder_delivery_failed(&rem.id, "Toast API unavailable")
+            .expect("mark failed");
+        let failed = db.get_reminder(&rem.id).expect("get failed");
+        assert_eq!(failed.delivery_state, "Failed");
+        assert_eq!(
+            failed.last_delivery_error.as_deref(),
+            Some("Toast API unavailable")
+        );
+        assert_eq!(failed.status, "Scheduled");
+
+        // Retry succeeds -> claim again and mark delivered -> Fired + Delivered
+        assert!(db
+            .claim_due_reminder_for_delivery_at(&rem.id, now)
+            .expect("retry claim")
+            .is_some());
+        let delivered = db
+            .mark_reminder_delivered_at(&rem.id, now)
+            .expect("mark delivered");
+        assert_eq!(delivered.status, "Fired");
+        assert_eq!(delivered.delivery_state, "Delivered");
+
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn legacy_database_migration_preserves_wal_data_and_original() {
+        let dir = std::env::temp_dir().join(format!("wednesday_mig_{}", uuid::Uuid::new_v4()));
+        let legacy_dir = dir.join("STEPWISE");
+        let wed_dir = dir.join("Wednesday");
+        std::fs::create_dir_all(&legacy_dir).expect("mkdir");
+        let legacy_db_path = legacy_dir.join("stepwise.db");
+        let target_db_path = wed_dir.join("wednesday.db");
+
+        // Create legacy DB in WAL mode with a task
+        {
+            let legacy_db = Database::open(&legacy_db_path).expect("open legacy");
+            legacy_db
+                .create_task(CreateTaskInput {
+                    title: "Legacy Task".into(),
+                    description: None,
+                    instructions: None,
+                    priority: None,
+                    status: None,
+                    schedule_bucket: None,
+                    deadline: None,
+                    planned_date: None,
+                    estimated_minutes: None,
+                    energy_requirement: None,
+                    notes: None,
+                })
+                .expect("create legacy task");
+        }
+
+        migrate_legacy_database(&legacy_db_path, &target_db_path).expect("migrate");
+        assert!(legacy_db_path.exists());
+        assert!(target_db_path.exists());
+
+        let migrated = Database::open(&target_db_path).expect("open migrated");
+        let tasks = migrated.list_tasks().expect("list migrated");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].title, "Legacy Task");
 
         let _ = std::fs::remove_dir_all(dir);
     }

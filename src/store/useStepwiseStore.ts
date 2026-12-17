@@ -10,6 +10,7 @@ import type {
   GuardianSettings,
   Priority,
   PrioritySuggestion,
+  ReconcileReport,
   Reflection,
   Reminder,
   ScheduleBucket,
@@ -54,6 +55,7 @@ interface StepwiseState {
   createReminder: (input: CreateReminderInput) => Promise<void>;
   snoozeReminder: (reminderId: string, minutes: number) => Promise<void>;
   cancelReminder: (reminderId: string) => Promise<void>;
+  reconcileReminders: () => Promise<ReconcileReport>;
   refreshBackups: () => Promise<void>;
   restoreBackup: (backupPath: string) => Promise<string>;
   updateGuardianSettings: (settings: GuardianSettings) => Promise<void>;
@@ -331,6 +333,13 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
       }
       return { reminders };
     });
+  },
+
+  reconcileReminders: async () => {
+    const report = await StepwiseBridge.reconcileReminders();
+    const reminders = await StepwiseBridge.listReminders();
+    set({ reminders });
+    return report;
   },
 
   refreshBackups: async () => {

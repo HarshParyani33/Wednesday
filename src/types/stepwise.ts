@@ -101,6 +101,16 @@ export interface Reminder {
   status: 'Scheduled' | 'Fired' | 'Snoozed' | 'Cancelled';
   lastFiredAt: string | null;
   createdAt: string;
+  syncState?: 'Synced' | 'PendingRegister' | 'PendingCancel' | 'SyncFailed';
+  lastSyncError?: string | null;
+  deliveryState?: 'Pending' | 'DeliveryAttempted' | 'Delivered' | 'Failed';
+  lastDeliveryError?: string | null;
+}
+
+export interface ReconcileReport {
+  synced: number;
+  cancelled: number;
+  failures: string[];
 }
 
 export interface Reflection {

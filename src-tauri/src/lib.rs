@@ -6,9 +6,12 @@ mod guardian;
 mod models;
 mod windows;
 
-use std::sync::Mutex;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::Utc;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -16,7 +19,8 @@ use tauri::{
 };
 
 use commands::{collect_telemetry_snapshot, reconcile_all_reminders, AppState};
-use db::Database;
+use db::{migrate_legacy_database, Database};
+use error::AppResult;
 use guardian::ResourceGuardian;
 
 /// Canonical database directory shared by both the main app and `--notify` headless mode.
@@ -28,47 +32,128 @@ pub fn canonical_data_dir() -> std::path::PathBuf {
     if let Some(legacy_custom) = std::env::var_os("STEPWISE_DATA_DIR") {
         return std::path::PathBuf::from(legacy_custom);
     }
-    let local_app_data = std::env::var_os("LOCALAPPDATA")
+    std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let wednesday_dir = local_app_data.join("Wednesday");
-    let wednesday_db = wednesday_dir.join("wednesday.db");
-    let legacy_db = local_app_data.join("STEPWISE").join("stepwise.db");
-    if !wednesday_db.exists() && legacy_db.exists() {
-        let _ = std::fs::create_dir_all(&wednesday_dir);
-        let _ = std::fs::copy(&legacy_db, &wednesday_db);
-    }
-    wednesday_dir
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Wednesday")
 }
 
-fn db_file_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+pub fn log_event(message: &str) {
+    let line = format!("[{}] {message}\n", Utc::now().to_rfc3339());
+    eprint!("{line}");
+    let log_dir = canonical_data_dir().join("logs");
+    if std::fs::create_dir_all(&log_dir).is_ok() {
+        let log_file = log_dir.join("wednesday.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+}
+
+fn resolve_and_migrate_db_path(data_dir: &std::path::Path) -> AppResult<std::path::PathBuf> {
     let preferred = data_dir.join("wednesday.db");
-    let legacy = data_dir.join("stepwise.db");
-    if !preferred.exists() && legacy.exists() {
-        return legacy;
+    if preferred.exists() {
+        return Ok(preferred);
     }
-    preferred
+
+    // Legacy file inside the same custom directory (e.g., STEPWISE_DATA_DIR/stepwise.db)
+    let local_legacy = data_dir.join("stepwise.db");
+    if local_legacy.exists() {
+        migrate_legacy_database(&local_legacy, &preferred)?;
+        return Ok(preferred);
+    }
+
+    // Legacy file in %LOCALAPPDATA%\STEPWISE\stepwise.db when using default %LOCALAPPDATA%\Wednesday
+    if std::env::var_os("WEDNESDAY_DATA_DIR").is_none()
+        && std::env::var_os("STEPWISE_DATA_DIR").is_none()
+    {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+        {
+            let legacy_global = local_app_data.join("STEPWISE").join("stepwise.db");
+            if legacy_global.exists() {
+                migrate_legacy_database(&legacy_global, &preferred)?;
+            }
+        }
+    }
+
+    Ok(preferred)
 }
 
-pub fn run_notify_mode(reminder_id: &str) {
+pub fn run_notify_mode(reminder_id: &str) -> i32 {
     let data_dir = canonical_data_dir();
-    let db_path = db_file_path(&data_dir);
-    if let Ok(db) = Database::open(&db_path) {
-        if let Ok(Some(reminder)) = db.fire_reminder_if_due(reminder_id) {
-            let _ = windows::show_native_notification("Wednesday Reminder", &reminder.title);
-            if reminder.kind == "Recurring" {
+    let db_path = match resolve_and_migrate_db_path(&data_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            log_event(&format!(
+                "Notification DB migration failed for reminder {reminder_id}: {e}"
+            ));
+            return 1;
+        }
+    };
+
+    let db = match Database::open(&db_path) {
+        Ok(d) => d,
+        Err(e) => {
+            log_event(&format!(
+                "Notification DB open failed for reminder {reminder_id}: {e}"
+            ));
+            return 1;
+        }
+    };
+
+    let reminder = match db.claim_due_reminder_for_delivery(reminder_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return 0,
+        Err(e) => {
+            log_event(&format!("Reminder claim failed for {reminder_id}: {e}"));
+            return 1;
+        }
+    };
+
+    if let Err(e) = windows::show_native_notification("Wednesday Reminder", &reminder.title) {
+        let err_msg = e.to_string();
+        log_event(&format!(
+            "Notification delivery failed for reminder {reminder_id}: {err_msg}"
+        ));
+        let _ = db.mark_reminder_delivery_failed(reminder_id, &err_msg);
+        return 1;
+    }
+
+    match db.mark_reminder_delivered_at(reminder_id, Utc::now()) {
+        Ok(updated) => {
+            if updated.kind == "Recurring" {
                 if let (Ok(exe), Some((sd, st))) = (
                     std::env::current_exe(),
-                    windows::format_trigger_for_schtasks(&reminder.trigger_at),
+                    windows::format_trigger_for_schtasks(&updated.trigger_at),
                 ) {
-                    let _ = windows::register_scheduled_reminder(
-                        &reminder.id,
+                    if let Err(e) = windows::register_scheduled_reminder(
+                        &updated.id,
                         &exe.to_string_lossy(),
                         &sd,
                         &st,
-                    );
+                    ) {
+                        let msg = e.to_string();
+                        log_event(&format!(
+                            "Failed to schedule next recurrence for {}: {msg}",
+                            updated.id
+                        ));
+                        let _ = db.set_reminder_sync_state(&updated.id, "SyncFailed", Some(&msg));
+                        return 1;
+                    }
+                    let _ = db.set_reminder_sync_state(&updated.id, "Synced", None);
                 }
             }
+            0
+        }
+        Err(e) => {
+            log_event(&format!(
+                "Failed to record delivery completion for {reminder_id}: {e}"
+            ));
+            1
         }
     }
 }
@@ -77,19 +162,41 @@ pub fn run_notify_mode(reminder_id: &str) {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--notify") {
-        if let Some(reminder_id) = args.get(pos + 1) {
-            run_notify_mode(reminder_id);
-            return;
-        }
+        let code = match args.get(pos + 1) {
+            Some(reminder_id) => run_notify_mode(reminder_id),
+            None => {
+                log_event("--notify invoked without a reminder ID");
+                1
+            }
+        };
+        std::process::exit(code);
     }
 
+    let monitor_running = Arc::new(AtomicBool::new(true));
+    let monitor_flag_for_tray = Arc::clone(&monitor_running);
+    let monitor_flag_for_thread = Arc::clone(&monitor_running);
+
     tauri::Builder::default()
-        .setup(|app| {
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
             let app_data_dir = canonical_data_dir();
-            let db_path = db_file_path(&app_data_dir);
+            let db_path = resolve_and_migrate_db_path(&app_data_dir)?;
             let db = Database::open(&db_path)?;
             let guardian_settings = db.get_guardian_settings().unwrap_or_default();
-            reconcile_all_reminders(&db);
+
+            match reconcile_all_reminders(&db) {
+                Ok(report) if !report.failures.is_empty() => {
+                    log_event(&format!(
+                        "Startup reminder reconciliation had {} failure(s): {}",
+                        report.failures.len(),
+                        report.failures.join("; ")
+                    ));
+                }
+                Err(e) => {
+                    log_event(&format!("Startup reminder reconciliation error: {e}"));
+                }
+                _ => {}
+            }
 
             app.manage(AppState {
                 db,
@@ -106,7 +213,7 @@ pub fn run() {
 
             let _tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
@@ -135,9 +242,12 @@ pub fn run() {
                         }
                     }
                     "quit" => {
+                        monitor_flag_for_tray.store(false, Ordering::SeqCst);
                         if let Some(state) = app.try_state::<AppState>() {
-                            reconcile_all_reminders(&state.db);
-                            let _ = state.db.flush();
+                            let _ = reconcile_all_reminders(&state.db);
+                            if let Err(e) = state.db.flush() {
+                                log_event(&format!("WAL flush failed on quit: {e}"));
+                            }
                         }
                         app.exit(0);
                     }
@@ -152,7 +262,7 @@ pub fn run() {
                 let mut prev_gaming: Option<bool> = None;
                 let mut auto_hidden_for_game = false;
 
-                loop {
+                while monitor_flag_for_thread.load(Ordering::SeqCst) {
                     let interval_secs = if let Some(state) = handle.try_state::<AppState>() {
                         state
                             .guardian
@@ -163,6 +273,9 @@ pub fn run() {
                         10
                     };
                     std::thread::sleep(Duration::from_secs(interval_secs));
+                    if !monitor_flag_for_thread.load(Ordering::SeqCst) {
+                        break;
+                    }
 
                     if let Some(state) = handle.try_state::<AppState>() {
                         if let Ok(telemetry) = collect_telemetry_snapshot(&handle, &state) {
@@ -219,6 +332,7 @@ pub fn run() {
             commands::create_reminder,
             commands::snooze_reminder,
             commands::cancel_reminder,
+            commands::reconcile_reminders,
             commands::list_reflections,
             commands::save_reflection,
             commands::get_system_telemetry,

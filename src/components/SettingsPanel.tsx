@@ -1,5 +1,15 @@
 import { useState, type FormEvent } from 'react';
-import { Bell, Cpu, Download, Gamepad2, Moon, RotateCcw, Sun } from 'lucide-react';
+import {
+  Bell,
+  Cpu,
+  Download,
+  FolderOpen,
+  Gamepad2,
+  Moon,
+  RefreshCw,
+  RotateCcw,
+  Sun,
+} from 'lucide-react';
 import { StepwiseBridge } from '../lib/bridge';
 import { useStepwiseStore } from '../store/useStepwiseStore';
 import type { RecurrenceRule } from '../types/stepwise';
@@ -18,17 +28,22 @@ export function SettingsPanel() {
   const createReminder = useStepwiseStore((s) => s.createReminder);
   const snoozeReminder = useStepwiseStore((s) => s.snoozeReminder);
   const cancelReminder = useStepwiseStore((s) => s.cancelReminder);
+  const reconcileReminders = useStepwiseStore((s) => s.reconcileReminders);
   const refreshBackups = useStepwiseStore((s) => s.refreshBackups);
   const restoreBackup = useStepwiseStore((s) => s.restoreBackup);
   const updateGuardianSettings = useStepwiseStore((s) => s.updateGuardianSettings);
 
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
-  const [restorePathInput, setRestorePathInput] = useState('');
+  const [selectedBackupPath, setSelectedBackupPath] = useState<string | null>(null);
+  const [pendingConfirmPath, setPendingConfirmPath] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+
   const [remTitle, setRemTitle] = useState('');
   const [remMinutes, setRemMinutes] = useState('15');
   const [remChoice, setRemChoice] = useState<RecurrenceChoice>('OneTime');
   const [remError, setRemError] = useState<string | null>(null);
+  const [remStatus, setRemStatus] = useState<string | null>(null);
   const [lowMb, setLowMb] = useState(String(guardianSettings.lowMemoryEnterMb));
   const [critMb, setCritMb] = useState(String(guardianSettings.criticalEnterMb));
 
@@ -47,20 +62,32 @@ export function SettingsPanel() {
     }
   };
 
-  const handleRestore = async (pathToRestore: string) => {
-    const trimmed = pathToRestore.trim();
-    if (!trimmed) {
-      setBackupError('Select or enter a valid backup path.');
-      return;
-    }
+  const handlePickBackupFile = async () => {
     setBackupError(null);
-    setBackupMessage(null);
     try {
-      const preRestore = await restoreBackup(trimmed);
-      setBackupMessage(`Database restored. Safety pre-restore backup saved at: ${preRestore}`);
-      setRestorePathInput('');
+      const picked = await StepwiseBridge.pickBackupFile();
+      if (picked) {
+        setSelectedBackupPath(picked);
+        setPendingConfirmPath(picked);
+      }
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmedRestore = async (pathToRestore: string) => {
+    setBackupError(null);
+    setBackupMessage(null);
+    setRestoring(true);
+    try {
+      const preRestore = await restoreBackup(pathToRestore);
+      setBackupMessage(`Database restored. Safety pre-restore backup saved at: ${preRestore}`);
+      setPendingConfirmPath(null);
+      setSelectedBackupPath(null);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -83,6 +110,7 @@ export function SettingsPanel() {
   const handleCreateReminder = async (e: FormEvent) => {
     e.preventDefault();
     setRemError(null);
+    setRemStatus(null);
     if (!remTitle.trim()) {
       setRemError('Please enter a reminder message.');
       return;
@@ -99,6 +127,7 @@ export function SettingsPanel() {
         recurrenceRule: isRecurring ? remChoice : null,
       });
       setRemTitle('');
+      setRemStatus('Reminder scheduled in SQLite and Windows Task Scheduler.');
     } catch (err) {
       setRemError(err instanceof Error ? err.message : String(err));
     }
@@ -106,8 +135,10 @@ export function SettingsPanel() {
 
   const handleSnooze = async (id: string) => {
     setRemError(null);
+    setRemStatus(null);
     try {
       await snoozeReminder(id, 15);
+      setRemStatus('Reminder snoozed by 15 minutes.');
     } catch (err) {
       setRemError(err instanceof Error ? err.message : String(err));
     }
@@ -115,8 +146,29 @@ export function SettingsPanel() {
 
   const handleCancel = async (id: string) => {
     setRemError(null);
+    setRemStatus(null);
     try {
       await cancelReminder(id);
+      setRemStatus('Reminder cancelled in SQLite and Windows Task Scheduler.');
+    } catch (err) {
+      setRemError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleReconcile = async () => {
+    setRemError(null);
+    setRemStatus(null);
+    try {
+      const report = await reconcileReminders();
+      if (report.failures.length > 0) {
+        setRemError(
+          `Reconciliation completed with ${report.failures.length} failure(s): ${report.failures.join('; ')}`,
+        );
+      } else {
+        setRemStatus(
+          `Scheduler synced (${report.synced} active, ${report.cancelled} cancelled/fired).`,
+        );
+      }
     } catch (err) {
       setRemError(err instanceof Error ? err.message : String(err));
     }
@@ -168,9 +220,20 @@ export function SettingsPanel() {
         className="rounded-xl border p-4"
         style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
       >
-        <div className="mb-3 flex items-center gap-2">
-          <Bell className="h-4 w-4" style={{ color: 'var(--sw-accent)' }} aria-hidden="true" />
-          <h2 className="text-sm font-semibold">Independent Reminders (Task Scheduler)</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4" style={{ color: 'var(--sw-accent)' }} aria-hidden="true" />
+            <h2 className="text-sm font-semibold">Independent Reminders (Task Scheduler)</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleReconcile()}
+            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs"
+            style={{ borderColor: 'var(--sw-border)' }}
+          >
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            Sync Scheduler
+          </button>
         </div>
         <form onSubmit={(e) => void handleCreateReminder(e)} className="mb-3 flex flex-wrap gap-2">
           <input
@@ -221,6 +284,11 @@ export function SettingsPanel() {
             Schedule
           </button>
         </form>
+        {remStatus && (
+          <p className="mb-2 text-xs" role="status" style={{ color: 'var(--sw-accent)' }}>
+            {remStatus}
+          </p>
+        )}
         {remError && (
           <p className="mb-2 text-xs text-red-400" role="alert">
             {remError}
@@ -242,7 +310,14 @@ export function SettingsPanel() {
                   {rem.kind}
                   {rem.recurrenceRule ? ` (${rem.recurrenceRule})` : ''} · {rem.status} ·{' '}
                   {new Date(rem.triggerAt).toLocaleString()}
+                  {rem.syncState && rem.syncState !== 'Synced' ? ` · Sync: ${rem.syncState}` : ''}
+                  {rem.deliveryState && rem.deliveryState !== 'Pending'
+                    ? ` · Delivery: ${rem.deliveryState}`
+                    : ''}
                 </p>
+                {(rem.lastSyncError || rem.lastDeliveryError) && (
+                  <p className="text-red-400">{rem.lastSyncError ?? rem.lastDeliveryError}</p>
+                )}
               </div>
               {rem.status !== 'Cancelled' && rem.status !== 'Fired' && (
                 <div className="flex gap-1.5">
@@ -368,7 +443,7 @@ export function SettingsPanel() {
       >
         <h2 className="text-sm font-semibold">Local Data, Backup, Restore & Export</h2>
         <p className="mt-1 text-xs" style={{ color: 'var(--sw-muted)' }}>
-          All data stays local on your machine. Back up SQLite, restore a validated backup, or
+          All data stays local on your machine. Back up SQLite, restore a validated `.db` backup, or
           export tasks anytime.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -404,31 +479,64 @@ export function SettingsPanel() {
 
         <div className="mt-3 border-t pt-3" style={{ borderColor: 'var(--sw-border)' }}>
           <p className="mb-2 text-xs font-medium">Restore Database Backup</p>
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="text"
-              value={restorePathInput}
-              onChange={(e) => setRestorePathInput(e.target.value)}
-              placeholder="Path to Wednesday .db backup..."
-              aria-label="Backup file path"
-              className="flex-1 rounded-lg border px-2.5 py-1.5 text-xs"
-              style={{
-                backgroundColor: 'var(--sw-surface-elevated)',
-                borderColor: 'var(--sw-border)',
-              }}
-            />
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleRestore(restorePathInput)}
-              className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium"
-              style={{ borderColor: 'var(--sw-border)' }}
+              onClick={() => void handlePickBackupFile()}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium"
+              style={{
+                borderColor: 'var(--sw-border)',
+                backgroundColor: 'var(--sw-surface-elevated)',
+              }}
             >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Restore
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              Choose .db Backup File
             </button>
+            {selectedBackupPath && (
+              <span className="text-xs" style={{ color: 'var(--sw-muted)' }}>
+                Selected: {selectedBackupPath.split(/[\\/]/).pop()}
+              </span>
+            )}
           </div>
+
+          {pendingConfirmPath && (
+            <div
+              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs"
+              style={{
+                borderColor: '#b45309',
+                backgroundColor: 'var(--sw-surface-elevated)',
+              }}
+            >
+              <span>
+                Restore <strong>{pendingConfirmPath.split(/[\\/]/).pop()}</strong>? A safety backup
+                of your current database will be created first.
+              </span>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => void handleConfirmedRestore(pendingConfirmPath)}
+                  className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-white"
+                  style={{ backgroundColor: 'var(--sw-accent)' }}
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  {restoring ? 'Restoring...' : 'Confirm Restore'}
+                </button>
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => setPendingConfirmPath(null)}
+                  className="rounded border px-2.5 py-1"
+                  style={{ borderColor: 'var(--sw-border)' }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           {backups.length > 0 && (
-            <ul className="mt-2 space-y-1 text-xs">
+            <ul className="mt-2.5 space-y-1 text-xs">
               {backups.slice(0, 5).map((b) => (
                 <li key={b} className="flex items-center justify-between gap-2">
                   <span className="truncate" style={{ color: 'var(--sw-muted)' }}>
@@ -436,11 +544,11 @@ export function SettingsPanel() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => void handleRestore(b)}
+                    onClick={() => setPendingConfirmPath(b)}
                     className="shrink-0 rounded border px-2 py-0.5"
                     style={{ borderColor: 'var(--sw-border)' }}
                   >
-                    Restore This
+                    Select
                   </button>
                 </li>
               ))}

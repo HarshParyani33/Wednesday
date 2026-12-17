@@ -2,7 +2,7 @@
 # Wednesday Engineering Constitution & Agent Standards
 
 **Workspace:** Wednesday (`H:\StepWise`)  
-**Product:** STEPWISE (Windows 10/11 Desktop Productivity Companion)  
+**Product:** Wednesday (Windows 10/11 Desktop Productivity Companion)  
 **Methodology:** `BUILD → INTEGRATE → RUN → BREAK → IDENTIFY → FIX → OPTIMIZE`
 
 ---

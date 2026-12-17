@@ -1,11 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
 import {
   CreateReminderInputSchema,
   type CreateReminderInput,
   type CreateTaskInput,
   type Goal,
   type GuardianSettings,
+  type ReconcileReport,
   type Reflection,
   type Reminder,
   type ScheduleBucket,
@@ -357,6 +359,13 @@ export const StepwiseBridge = {
     }
   },
 
+  async reconcileReminders(): Promise<ReconcileReport> {
+    if (isTauriRuntime()) {
+      return invoke<ReconcileReport>('reconcile_reminders');
+    }
+    return { synced: 0, cancelled: 0, failures: [] };
+  },
+
   async listReflections(): Promise<Reflection[]> {
     if (isTauriRuntime()) {
       return invoke<Reflection[]>('list_reflections');
@@ -431,6 +440,19 @@ export const StepwiseBridge = {
       return invoke<string[]>('list_backups');
     }
     return [];
+  },
+
+  async pickBackupFile(): Promise<string | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    const selected = await open({
+      title: 'Select Wednesday Database Backup',
+      multiple: false,
+      directory: false,
+      filters: [{ name: 'Wednesday Database', extensions: ['db'] }],
+    });
+    return typeof selected === 'string' ? selected : null;
   },
 
   async restoreBackup(backupPath: string): Promise<string> {
