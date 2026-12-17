@@ -1,8 +1,8 @@
 {
-  "name": "wednesday",
-  "version": "0.1.0",
+  "name": "pace",
+  "version": "0.2.0",
   "private": true,
-  "description": "Wednesday — Lightweight, offline-first Windows desktop productivity companion",
+  "description": "PACE — Progress at your own pace. Offline-first Windows productivity companion",
   "type": "module",
   "scripts": {
     "dev": "vite",

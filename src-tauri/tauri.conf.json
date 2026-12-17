@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Wednesday",
-  "version": "0.1.0",
-  "identifier": "com.wednesday.app",
+  "productName": "PACE",
+  "version": "0.2.0",
+  "identifier": "com.pace.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Wednesday",
+        "title": "PACE — Progress at your own pace",
         "width": 1060,
         "height": 720,
         "minWidth": 360,

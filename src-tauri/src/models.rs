@@ -136,6 +136,7 @@ pub struct CreateTaskInput {
 pub struct UpdateTaskInput {
     pub title: String,
     pub instructions: String,
+    pub notes: String,
     pub priority: String,
     pub energy_requirement: String,
     pub estimated_minutes: Option<i32>,
@@ -162,11 +163,76 @@ pub struct Goal {
     pub id: String,
     pub title: String,
     pub description: String,
+    pub duration_type: String,
+    pub target_value: i32,
+    pub unit: String,
+    pub start_date: Option<String>,
     pub target_date: Option<String>,
+    pub completed: bool,
     pub archived: bool,
     pub task_ids: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGoalInput {
+    pub title: String,
+    pub description: String,
+    pub duration_type: String,
+    pub target_value: i32,
+    pub unit: String,
+    pub start_date: Option<String>,
+    pub target_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reward {
+    pub id: String,
+    pub goal_id: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub budget: String,
+    pub criteria: String,
+    pub claimed: bool,
+    pub claimed_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRewardInput {
+    pub goal_id: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub budget: String,
+    pub criteria: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppPreferences {
+    pub theme: String,
+    pub onboarding_completed: bool,
+    pub widget_always_on_top: bool,
+    pub widget_x: Option<i32>,
+    pub widget_y: Option<i32>,
+    pub launch_on_startup: bool,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            onboarding_completed: false,
+            widget_always_on_top: true,
+            widget_x: None,
+            widget_y: None,
+            launch_on_startup: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -6,8 +6,8 @@ use rusqlite::{params, Connection, OpenFlags};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    CreateReminderInput, CreateTaskInput, Goal, GuardianSettings, Reflection, Reminder, Subtask,
-    Task, UpdateTaskInput,
+    AppPreferences, CreateGoalInput, CreateReminderInput, CreateRewardInput, CreateTaskInput, Goal,
+    GuardianSettings, Reflection, Reminder, Reward, Subtask, Task, UpdateTaskInput,
 };
 
 pub struct Database {
@@ -51,6 +51,10 @@ impl Database {
             (
                 "0002_reminder_sync_and_delivery",
                 include_str!("../migrations/0002_reminder_sync_and_delivery.sql"),
+            ),
+            (
+                "0003_pace_goals_rewards_and_prefs",
+                include_str!("../migrations/0003_pace_goals_rewards_and_prefs.sql"),
             ),
         ] {
             let applied: bool = conn.query_row(
@@ -268,18 +272,25 @@ impl Database {
             .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, title, description, target_date, archived, created_at, updated_at FROM goals ORDER BY created_at DESC",
+            "SELECT id, title, description, duration_type, target_value, unit, start_date, target_date,
+                    completed, archived, created_at, updated_at
+             FROM goals ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Goal {
                 id: r.get(0)?,
                 title: r.get(1)?,
                 description: r.get(2)?,
-                target_date: r.get(3)?,
-                archived: r.get::<_, i32>(4)? != 0,
+                duration_type: r.get(3)?,
+                target_value: r.get(4)?,
+                unit: r.get(5)?,
+                start_date: r.get(6)?,
+                target_date: r.get(7)?,
+                completed: r.get::<_, i32>(8)? != 0,
+                archived: r.get::<_, i32>(9)? != 0,
                 task_ids: Vec::new(),
-                created_at: r.get(5)?,
-                updated_at: r.get(6)?,
+                created_at: r.get(10)?,
+                updated_at: r.get(11)?,
             })
         })?;
 
@@ -554,12 +565,13 @@ impl Database {
             .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
         let rows = conn.execute(
             "UPDATE tasks
-             SET title = ?1, instructions = ?2, priority = ?3, energy_requirement = ?4,
-                 estimated_minutes = ?5, planned_date = ?6, updated_at = ?7
-             WHERE id = ?8",
+             SET title = ?1, instructions = ?2, notes = ?3, priority = ?4, energy_requirement = ?5,
+                 estimated_minutes = ?6, planned_date = ?7, updated_at = ?8
+             WHERE id = ?9",
             params![
                 title,
                 input.instructions.trim(),
+                input.notes.trim(),
                 input.priority,
                 input.energy_requirement,
                 input.estimated_minutes,
@@ -658,15 +670,129 @@ impl Database {
         Ok(())
     }
 
-    pub fn create_goal(
-        &self,
-        title: &str,
-        description: &str,
-        target_date: Option<&str>,
-    ) -> AppResult<Goal> {
-        let clean = title.trim().to_string();
+    pub fn create_goal(&self, input: CreateGoalInput) -> AppResult<Goal> {
+        let clean = input.title.trim().to_string();
         if clean.is_empty() {
             return Err(AppError::Validation("Goal title cannot be empty".into()));
+        }
+        if !matches!(
+            input.duration_type.as_str(),
+            "Daily" | "Weekly" | "Monthly" | "Custom"
+        ) {
+            return Err(AppError::Validation(format!(
+                "Invalid goal duration_type: {}",
+                input.duration_type
+            )));
+        }
+        let target_value = input.target_value.max(1);
+        let unit = if input.unit.trim().is_empty() {
+            "tasks".to_string()
+        } else {
+            input.unit.trim().to_string()
+        };
+        let now = Utc::now().to_rfc3339();
+        let id = uuid::Uuid::new_v4().to_string();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO goals (id, title, description, duration_type, target_value, unit, start_date, target_date, completed, archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10)",
+            params![
+                id,
+                clean,
+                input.description.trim(),
+                input.duration_type,
+                target_value,
+                unit,
+                input.start_date,
+                input.target_date,
+                now,
+                now
+            ],
+        )?;
+        Ok(Goal {
+            id,
+            title: clean,
+            description: input.description.trim().to_string(),
+            duration_type: input.duration_type,
+            target_value,
+            unit,
+            start_date: input.start_date,
+            target_date: input.target_date,
+            completed: false,
+            archived: false,
+            task_ids: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn toggle_goal_completed(&self, goal_id: &str) -> AppResult<bool> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let current: i32 = conn.query_row(
+            "SELECT completed FROM goals WHERE id = ?1",
+            params![goal_id],
+            |r| r.get(0),
+        )?;
+        let next = if current == 0 { 1 } else { 0 };
+        conn.execute(
+            "UPDATE goals SET completed = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next, now, goal_id],
+        )?;
+        Ok(next != 0)
+    }
+
+    pub fn delete_goal(&self, goal_id: &str) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute("DELETE FROM goals WHERE id = ?1", params![goal_id])?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Goal {goal_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn list_rewards(&self) -> AppResult<Vec<Reward>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, goal_id, title, description, budget, criteria, claimed, claimed_at, created_at
+             FROM rewards ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Reward {
+                id: r.get(0)?,
+                goal_id: r.get(1)?,
+                title: r.get(2)?,
+                description: r.get(3)?,
+                budget: r.get(4)?,
+                criteria: r.get(5)?,
+                claimed: r.get::<_, i32>(6)? != 0,
+                claimed_at: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        let mut items = Vec::new();
+        for item in rows {
+            items.push(item?);
+        }
+        Ok(items)
+    }
+
+    pub fn create_reward(&self, input: CreateRewardInput) -> AppResult<Reward> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(AppError::Validation("Reward title cannot be empty".into()));
         }
         let now = Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
@@ -675,20 +801,96 @@ impl Database {
             .lock()
             .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
         conn.execute(
-            "INSERT INTO goals (id, title, description, target_date, archived, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-            params![id, clean, description.trim(), target_date, now, now],
+            "INSERT INTO rewards (id, goal_id, title, description, budget, criteria, claimed, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            params![
+                id,
+                input.goal_id,
+                title,
+                input.description.trim(),
+                input.budget.trim(),
+                input.criteria.trim(),
+                now
+            ],
         )?;
-        Ok(Goal {
+        Ok(Reward {
             id,
-            title: clean,
-            description: description.trim().to_string(),
-            target_date: target_date.map(str::to_string),
-            archived: false,
-            task_ids: Vec::new(),
-            created_at: now.clone(),
-            updated_at: now,
+            goal_id: input.goal_id,
+            title,
+            description: input.description.trim().to_string(),
+            budget: input.budget.trim().to_string(),
+            criteria: input.criteria.trim().to_string(),
+            claimed: false,
+            claimed_at: None,
+            created_at: now,
         })
+    }
+
+    pub fn toggle_reward_claimed(&self, reward_id: &str) -> AppResult<bool> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let current: i32 = conn.query_row(
+            "SELECT claimed FROM rewards WHERE id = ?1",
+            params![reward_id],
+            |r| r.get(0),
+        )?;
+        let next = if current == 0 { 1 } else { 0 };
+        let claimed_at = if next == 1 { Some(now) } else { None };
+        conn.execute(
+            "UPDATE rewards SET claimed = ?1, claimed_at = ?2 WHERE id = ?3",
+            params![next, claimed_at, reward_id],
+        )?;
+        Ok(next != 0)
+    }
+
+    pub fn delete_reward(&self, reward_id: &str) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute("DELETE FROM rewards WHERE id = ?1", params![reward_id])?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Reward {reward_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn get_app_preferences(&self) -> AppResult<AppPreferences> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let val: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'app_preferences'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(json) = val {
+            if let Ok(parsed) = serde_json::from_str::<AppPreferences>(&json) {
+                return Ok(parsed);
+            }
+        }
+        Ok(AppPreferences::default())
+    }
+
+    pub fn set_app_preferences(&self, prefs: &AppPreferences) -> AppResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let json = serde_json::to_string(prefs)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('app_preferences', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![json, now],
+        )?;
+        Ok(())
     }
 
     pub fn link_task_to_goal(&self, goal_id: &str, task_id: &str) -> AppResult<()> {
@@ -1479,6 +1681,7 @@ mod tests {
             UpdateTaskInput {
                 title: "Updated".into(),
                 instructions: "Step B".into(),
+                notes: "Task notes".into(),
                 priority: "High".into(),
                 energy_requirement: "High".into(),
                 estimated_minutes: Some(45),
@@ -1499,6 +1702,64 @@ mod tests {
         db.delete_task(&task.id).expect("delete task");
         assert!(db.list_tasks().expect("list").is_empty());
         assert!(db.list_reminders().expect("reminders").is_empty());
+
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn goals_rewards_and_preferences_persist_across_reopen() {
+        let tmp = std::env::temp_dir().join(format!("pace_grp_{}.db", uuid::Uuid::new_v4()));
+        {
+            let db = Database::open(&tmp).expect("open db");
+            let goal = db
+                .create_goal(CreateGoalInput {
+                    title: "Solve 5 DSA problems".into(),
+                    description: "Practice trees and graphs".into(),
+                    duration_type: "Weekly".into(),
+                    target_value: 5,
+                    unit: "problems".into(),
+                    start_date: Some("2026-12-14".into()),
+                    target_date: Some("2026-12-20".into()),
+                })
+                .expect("create goal");
+            assert!(db.toggle_goal_completed(&goal.id).expect("complete goal"));
+
+            let reward = db
+                .create_reward(CreateRewardInput {
+                    goal_id: Some(goal.id.clone()),
+                    title: "Iced matcha & movie night".into(),
+                    description: "Celebrate weekly milestone".into(),
+                    budget: "$15".into(),
+                    criteria: "Complete 5 DSA problems".into(),
+                })
+                .expect("create reward");
+            assert!(db.toggle_reward_claimed(&reward.id).expect("claim reward"));
+
+            let prefs = AppPreferences {
+                theme: "light".into(),
+                onboarding_completed: true,
+                widget_always_on_top: false,
+                widget_x: Some(1200),
+                widget_y: Some(650),
+                launch_on_startup: true,
+            };
+            db.set_app_preferences(&prefs).expect("save prefs");
+        }
+
+        let reopened = Database::open(&tmp).expect("reopen db");
+        let goals = reopened.list_goals().expect("list goals");
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].duration_type, "Weekly");
+        assert!(goals[0].completed);
+
+        let rewards = reopened.list_rewards().expect("list rewards");
+        assert_eq!(rewards.len(), 1);
+        assert!(rewards[0].claimed);
+
+        let prefs = reopened.get_app_preferences().expect("get prefs");
+        assert_eq!(prefs.theme, "light");
+        assert!(prefs.onboarding_completed);
+        assert_eq!(prefs.widget_x, Some(1200));
 
         let _ = std::fs::remove_file(tmp);
     }

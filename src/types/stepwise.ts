@@ -70,6 +70,7 @@ export interface CreateTaskInput {
 export interface UpdateTaskInput {
   title: string;
   instructions: string;
+  notes: string;
   priority: Priority;
   energyRequirement: EnergyLevel;
   estimatedMinutes: number | null;
@@ -88,15 +89,61 @@ export interface PrioritySuggestion {
   createdAt: string;
 }
 
+export type GoalDurationType = 'Daily' | 'Weekly' | 'Monthly' | 'Custom';
+
 export interface Goal {
   id: string;
   title: string;
   description: string;
+  durationType: GoalDurationType;
+  targetValue: number;
+  unit: string;
+  startDate: string | null;
   targetDate: string | null;
+  completed: boolean;
   archived: boolean;
   taskIds: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CreateGoalInput {
+  title: string;
+  description: string;
+  durationType: GoalDurationType;
+  targetValue: number;
+  unit: string;
+  startDate: string | null;
+  targetDate: string | null;
+}
+
+export interface Reward {
+  id: string;
+  goalId: string | null;
+  title: string;
+  description: string;
+  budget: string;
+  criteria: string;
+  claimed: boolean;
+  claimedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreateRewardInput {
+  goalId: string | null;
+  title: string;
+  description: string;
+  budget: string;
+  criteria: string;
+}
+
+export interface AppPreferences {
+  theme: 'dark' | 'light';
+  onboardingCompleted: boolean;
+  widgetAlwaysOnTop: boolean;
+  widgetX: number | null;
+  widgetY: number | null;
+  launchOnStartup: boolean;
 }
 
 export interface Reminder {

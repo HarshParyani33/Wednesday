@@ -39,6 +39,8 @@ export default function App() {
   const widgetCompact = useStepwiseStore((s) => s.widgetCompact);
   const toggleWidgetCompact = useStepwiseStore((s) => s.toggleWidgetCompact);
   const theme = useStepwiseStore((s) => s.theme);
+  const onboardingCompleted = useStepwiseStore((s) => s.onboardingCompleted);
+  const completeOnboarding = useStepwiseStore((s) => s.completeOnboarding);
   const telemetry = useStepwiseStore((s) => s.telemetry);
   const setTelemetry = useStepwiseStore((s) => s.setTelemetry);
   const getPendingSuggestions = useStepwiseStore((s) => s.getPendingSuggestions);
@@ -89,9 +91,9 @@ export default function App() {
         <div>
           <div className="mb-5 flex items-center justify-between">
             <div>
-              <h1 className="text-base font-bold tracking-tight">Wednesday</h1>
-              <p className="text-xs" style={{ color: 'var(--sw-muted)' }}>
-                One step at a time
+              <h1 className="text-base font-bold tracking-tight">PACE</h1>
+              <p className="text-[11px]" style={{ color: 'var(--sw-muted)' }}>
+                Progress at your own pace
               </p>
             </div>
             <button
@@ -99,8 +101,7 @@ export default function App() {
               onClick={toggleWidgetCompact}
               aria-label="Switch to compact widget"
               title="Switch to Compact Desktop Widget"
-              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
-              style={{ borderColor: 'var(--sw-border)' }}
+              className="pace-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-xs font-medium"
             >
               <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
               Widget
@@ -156,9 +157,32 @@ export default function App() {
       </aside>
 
       <main className="flex-1 p-5 md:p-7">
-        <div className="mx-auto max-w-4xl">
-          {activeSection === 'home' && <HomeDashboard />}
+        <div className="mx-auto max-w-4xl space-y-4">
+          {initialized && !onboardingCompleted && (
+            <section
+              aria-label="Welcome to PACE"
+              className="pace-card flex flex-wrap items-center justify-between gap-3 p-4"
+              style={{ borderColor: 'var(--sw-accent)' }}
+            >
+              <div>
+                <p className="text-xs font-semibold" style={{ color: 'var(--sw-accent)' }}>
+                  Welcome to PACE — Plan. Act. Celebrate. Evolve.
+                </p>
+                <p className="mt-0.5 text-xs" style={{ color: 'var(--sw-muted)' }}>
+                  Organize tasks by energy and capacity without rigid schedules or guilt.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void completeOnboarding()}
+                className="pace-btn-primary px-3 py-1.5 text-xs font-medium"
+              >
+                Got it
+              </button>
+            </section>
+          )}
 
+          {activeSection === 'home' && <HomeDashboard />}
           {activeSection === 'tasks' && <TaskListPanel />}
           {activeSection === 'backlog' && <BacklogPanel />}
           {activeSection === 'scheduler' && <SchedulerPanel />}

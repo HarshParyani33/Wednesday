@@ -145,13 +145,15 @@ pub fn register_scheduled_reminder(
     local_iso_boundary: &str,
     _unused_time: &str,
 ) -> AppResult<()> {
-    // Clean up any legacy STEPWISE task name to avoid duplicates across upgrades.
-    let legacy_name = format!("STEPWISE_Reminder_{reminder_id}");
-    let _ = std::process::Command::new("schtasks")
-        .args(["/Delete", "/F", "/TN", &legacy_name])
-        .output();
+    // Clean up any legacy task names to avoid duplicates across upgrades.
+    for legacy_prefix in ["Wednesday_Reminder_", "STEPWISE_Reminder_"] {
+        let legacy_name = format!("{legacy_prefix}{reminder_id}");
+        let _ = std::process::Command::new("schtasks")
+            .args(["/Delete", "/F", "/TN", &legacy_name])
+            .output();
+    }
 
-    let task_name = format!("Wednesday_Reminder_{reminder_id}");
+    let task_name = format!("PACE_Reminder_{reminder_id}");
     let escaped_exe = xml_escape(exe_path);
     let escaped_id = xml_escape(reminder_id);
     let escaped_boundary = xml_escape(local_iso_boundary);
@@ -227,7 +229,11 @@ fn xml_escape(input: &str) -> String {
 }
 
 pub fn cancel_scheduled_reminder(reminder_id: &str) -> AppResult<()> {
-    for prefix in ["Wednesday_Reminder_", "STEPWISE_Reminder_"] {
+    for prefix in [
+        "PACE_Reminder_",
+        "Wednesday_Reminder_",
+        "STEPWISE_Reminder_",
+    ] {
         let task_name = format!("{prefix}{reminder_id}");
         let output = std::process::Command::new("schtasks")
             .args(["/Delete", "/F", "/TN", &task_name])
@@ -269,7 +275,7 @@ pub fn show_native_notification(title: &str, body: &str) -> AppResult<()> {
          $texts.Item(0).AppendChild($xml.CreateTextNode('{safe_title}')) | Out-Null; \
          $texts.Item(1).AppendChild($xml.CreateTextNode('{safe_body}')) | Out-Null; \
          $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Wednesday').Show($toast)"
+         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('PACE').Show($toast)"
     );
 
     let output = std::process::Command::new("powershell")

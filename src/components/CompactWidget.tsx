@@ -50,7 +50,7 @@ export function CompactWidget() {
 
   return (
     <section
-      aria-label="Wednesday Compact Widget"
+      aria-label="PACE Compact Widget"
       className="flex h-full w-full flex-col justify-between rounded-xl p-3.5 shadow-xl"
       style={{ backgroundColor: 'var(--sw-surface)', color: 'var(--sw-text)' }}
     >
@@ -69,7 +69,7 @@ export function CompactWidget() {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={toggleWidgetAlwaysOnTop}
+              onClick={() => void toggleWidgetAlwaysOnTop()}
               aria-label={widgetAlwaysOnTop ? 'Unpin widget from top' : 'Pin widget on top'}
               title={widgetAlwaysOnTop ? 'Pinned on top' : 'Not pinned'}
               className="rounded-md p-1 transition-opacity hover:opacity-80"

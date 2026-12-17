@@ -9,9 +9,9 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::guardian::ResourceGuardian;
 use crate::models::{
-    CreateReminderInput, CreateTaskInput, Goal, GuardianSettings, GuardianState,
-    PrioritySuggestion, ReconcileReport, Reflection, Reminder, Subtask, SystemTelemetry, Task,
-    UpdateTaskInput,
+    AppPreferences, CreateGoalInput, CreateReminderInput, CreateRewardInput, CreateTaskInput, Goal,
+    GuardianSettings, GuardianState, PrioritySuggestion, ReconcileReport, Reflection, Reminder,
+    Reward, Subtask, SystemTelemetry, Task, UpdateTaskInput,
 };
 use crate::windows::{self, ReminderScheduler, WindowsReminderScheduler};
 
@@ -343,15 +343,53 @@ pub fn list_goals(state: State<'_, AppState>) -> AppResult<Vec<Goal>> {
 }
 
 #[tauri::command]
-pub fn create_goal(
-    state: State<'_, AppState>,
-    title: String,
-    description: String,
-    target_date: Option<String>,
-) -> AppResult<Goal> {
-    state
-        .db
-        .create_goal(&title, &description, target_date.as_deref())
+pub fn create_goal(state: State<'_, AppState>, input: CreateGoalInput) -> AppResult<Goal> {
+    state.db.create_goal(input)
+}
+
+#[tauri::command]
+pub fn toggle_goal_completed(state: State<'_, AppState>, goal_id: String) -> AppResult<bool> {
+    state.db.toggle_goal_completed(&goal_id)
+}
+
+#[tauri::command]
+pub fn delete_goal(state: State<'_, AppState>, goal_id: String) -> AppResult<()> {
+    state.db.delete_goal(&goal_id)
+}
+
+#[tauri::command]
+pub fn list_rewards(state: State<'_, AppState>) -> AppResult<Vec<Reward>> {
+    state.db.list_rewards()
+}
+
+#[tauri::command]
+pub fn create_reward(state: State<'_, AppState>, input: CreateRewardInput) -> AppResult<Reward> {
+    state.db.create_reward(input)
+}
+
+#[tauri::command]
+pub fn toggle_reward_claimed(state: State<'_, AppState>, reward_id: String) -> AppResult<bool> {
+    state.db.toggle_reward_claimed(&reward_id)
+}
+
+#[tauri::command]
+pub fn delete_reward(state: State<'_, AppState>, reward_id: String) -> AppResult<()> {
+    state.db.delete_reward(&reward_id)
+}
+
+#[tauri::command]
+pub fn get_app_preferences(state: State<'_, AppState>) -> AppResult<AppPreferences> {
+    state.db.get_app_preferences()
+}
+
+#[tauri::command]
+pub fn save_app_preferences(state: State<'_, AppState>, prefs: AppPreferences) -> AppResult<()> {
+    state.db.set_app_preferences(&prefs)
+}
+
+#[tauri::command]
+pub fn get_data_location(state: State<'_, AppState>) -> AppResult<String> {
+    Ok(state.app_data_dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -489,7 +527,18 @@ pub fn set_widget_mode(
             let _ = window.set_always_on_top(always_on_top);
             let _ = window.set_size(tauri::LogicalSize::new(340.0, 320.0));
 
-            let saved = state.widget_position.lock().ok().and_then(|g| *g);
+            let saved = state
+                .widget_position
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .or_else(|| {
+                    state
+                        .db
+                        .get_app_preferences()
+                        .ok()
+                        .and_then(|p| p.widget_x.zip(p.widget_y))
+                });
             let (raw_x, raw_y) = saved.unwrap_or_else(|| {
                 if let (Some(pos), Some(sz)) = (cur_pos, cur_size) {
                     (
@@ -511,6 +560,11 @@ pub fn set_widget_mode(
             if let Some(pos) = cur_pos {
                 if let Ok(mut guard) = state.widget_position.lock() {
                     *guard = Some((pos.x, pos.y));
+                }
+                if let Ok(mut prefs) = state.db.get_app_preferences() {
+                    prefs.widget_x = Some(pos.x);
+                    prefs.widget_y = Some(pos.y);
+                    let _ = state.db.set_app_preferences(&prefs);
                 }
             }
 

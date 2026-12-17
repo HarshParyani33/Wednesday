@@ -17,8 +17,8 @@ export function BacklogPanel() {
       >
         <h2 className="text-sm font-semibold">Smart Backlog Suggestions</h2>
         <p className="mt-1 text-xs" style={{ color: 'var(--sw-muted)' }}>
-          Wednesday never changes priorities silently. Review each suggestion and decide what fits
-          your week.
+          PACE never changes priorities silently. Review each suggestion and decide what fits your
+          week.
         </p>
       </div>
 

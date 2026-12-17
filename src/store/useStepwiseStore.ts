@@ -2,8 +2,11 @@ import { create } from 'zustand';
 import { isTauriRuntime, loadLocalData, saveLocalData, StepwiseBridge } from '../lib/bridge';
 import { evaluateBacklogSuggestions, recommendNextTask } from '../lib/engine';
 import type {
+  AppPreferences,
   AppSection,
+  CreateGoalInput,
   CreateReminderInput,
+  CreateRewardInput,
   CreateTaskInput,
   EnergyLevel,
   Goal,
@@ -13,6 +16,7 @@ import type {
   ReconcileReport,
   Reflection,
   Reminder,
+  Reward,
   ScheduleBucket,
   SystemTelemetry,
   Task,
@@ -23,6 +27,7 @@ import type {
 interface StepwiseState {
   tasks: Task[];
   goals: Goal[];
+  rewards: Reward[];
   reminders: Reminder[];
   reflections: Reflection[];
   dismissedSuggestionIds: string[];
@@ -31,6 +36,9 @@ interface StepwiseState {
   widgetCompact: boolean;
   widgetAlwaysOnTop: boolean;
   theme: 'dark' | 'light';
+  onboardingCompleted: boolean;
+  preferences: AppPreferences;
+  dataLocation: string;
   availableMinutes: number;
   currentEnergy: EnergyLevel;
   telemetry: SystemTelemetry;
@@ -43,8 +51,10 @@ interface StepwiseState {
   openTaskInPanel: (taskId: string) => void;
   clearFocusedTask: () => void;
   toggleWidgetCompact: () => void;
-  toggleWidgetAlwaysOnTop: () => void;
-  toggleTheme: () => void;
+  toggleWidgetAlwaysOnTop: () => Promise<void>;
+  toggleTheme: () => Promise<void>;
+  setTheme: (theme: 'dark' | 'light') => Promise<void>;
+  completeOnboarding: () => Promise<void>;
   setAvailableMinutes: (minutes: number) => void;
   setCurrentEnergy: (energy: EnergyLevel) => void;
   setTelemetry: (telemetry: SystemTelemetry) => void;
@@ -60,7 +70,13 @@ interface StepwiseState {
   postponeTask: (taskId: string) => Promise<void>;
   acceptSuggestion: (suggestion: PrioritySuggestion) => Promise<void>;
   rejectSuggestion: (suggestion: PrioritySuggestion) => Promise<void>;
-  addGoal: (title: string, description: string) => Promise<void>;
+  addGoal: (input: CreateGoalInput) => Promise<void>;
+  toggleGoalCompleted: (goalId: string) => Promise<void>;
+  deleteGoal: (goalId: string) => Promise<void>;
+  linkTaskToGoal: (goalId: string, taskId: string) => Promise<void>;
+  addReward: (input: CreateRewardInput) => Promise<void>;
+  toggleRewardClaimed: (rewardId: string) => Promise<void>;
+  deleteReward: (rewardId: string) => Promise<void>;
   saveReflection: (reflection: Omit<Reflection, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   createReminder: (input: CreateReminderInput) => Promise<void>;
   snoozeReminder: (reminderId: string, minutes: number) => Promise<void>;
@@ -78,6 +94,7 @@ interface StepwiseState {
 export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   tasks: [],
   goals: [],
+  rewards: [],
   reminders: [],
   reflections: [],
   dismissedSuggestionIds: [],
@@ -86,6 +103,16 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   widgetCompact: false,
   widgetAlwaysOnTop: true,
   theme: 'dark',
+  onboardingCompleted: false,
+  preferences: {
+    theme: 'dark',
+    onboardingCompleted: false,
+    widgetAlwaysOnTop: true,
+    widgetX: null,
+    widgetY: null,
+    launchOnStartup: false,
+  },
+  dataLocation: '',
   availableMinutes: 30,
   currentEnergy: 'Medium',
   telemetry: {
@@ -109,24 +136,43 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   initialized: false,
 
   initialize: async () => {
-    const [tasks, goals, reminders, reflections, telemetry, guardianSettings, backups] =
-      await Promise.all([
-        StepwiseBridge.listTasks(),
-        StepwiseBridge.listGoals(),
-        StepwiseBridge.listReminders(),
-        StepwiseBridge.listReflections(),
-        StepwiseBridge.getSystemTelemetry(),
-        StepwiseBridge.getGuardianSettings(),
-        StepwiseBridge.listBackups(),
-      ]);
-    set({
+    const [
       tasks,
       goals,
+      rewards,
       reminders,
       reflections,
       telemetry,
       guardianSettings,
       backups,
+      preferences,
+      dataLocation,
+    ] = await Promise.all([
+      StepwiseBridge.listTasks(),
+      StepwiseBridge.listGoals(),
+      StepwiseBridge.listRewards(),
+      StepwiseBridge.listReminders(),
+      StepwiseBridge.listReflections(),
+      StepwiseBridge.getSystemTelemetry(),
+      StepwiseBridge.getGuardianSettings(),
+      StepwiseBridge.listBackups(),
+      StepwiseBridge.getAppPreferences(),
+      StepwiseBridge.getDataLocation(),
+    ]);
+    set({
+      tasks,
+      goals,
+      rewards,
+      reminders,
+      reflections,
+      telemetry,
+      guardianSettings,
+      backups,
+      preferences,
+      theme: preferences.theme,
+      onboardingCompleted: preferences.onboardingCompleted,
+      widgetAlwaysOnTop: preferences.widgetAlwaysOnTop,
+      dataLocation,
       initialized: true,
     });
   },
@@ -141,15 +187,29 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
       void StepwiseBridge.setWidgetMode(nextCompact, alwaysOnTop);
       return { widgetCompact: nextCompact };
     }),
-  toggleWidgetAlwaysOnTop: () =>
-    set((s) => {
-      const nextPin = !s.widgetAlwaysOnTop;
-      if (s.widgetCompact) {
-        void StepwiseBridge.setWidgetMode(true, nextPin);
-      }
-      return { widgetAlwaysOnTop: nextPin };
-    }),
-  toggleTheme: () => set((s) => ({ theme: s.theme === 'dark' ? 'light' : 'dark' })),
+  toggleWidgetAlwaysOnTop: async () => {
+    const nextPin = !get().widgetAlwaysOnTop;
+    const nextPrefs = { ...get().preferences, widgetAlwaysOnTop: nextPin };
+    await StepwiseBridge.saveAppPreferences(nextPrefs);
+    if (get().widgetCompact) {
+      await StepwiseBridge.setWidgetMode(true, nextPin);
+    }
+    set({ widgetAlwaysOnTop: nextPin, preferences: nextPrefs });
+  },
+  toggleTheme: async () => {
+    const nextTheme = get().theme === 'dark' ? 'light' : 'dark';
+    await get().setTheme(nextTheme);
+  },
+  setTheme: async (theme) => {
+    const nextPrefs = { ...get().preferences, theme };
+    await StepwiseBridge.saveAppPreferences(nextPrefs);
+    set({ theme, preferences: nextPrefs });
+  },
+  completeOnboarding: async () => {
+    const nextPrefs = { ...get().preferences, onboardingCompleted: true };
+    await StepwiseBridge.saveAppPreferences(nextPrefs);
+    set({ onboardingCompleted: true, preferences: nextPrefs });
+  },
   setAvailableMinutes: (minutes) => set({ availableMinutes: minutes }),
   setCurrentEnergy: (energy) => set({ currentEnergy: energy }),
   setTelemetry: (telemetry) => set({ telemetry }),
@@ -169,6 +229,7 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
               ...t,
               title: input.title.trim(),
               instructions: input.instructions.trim(),
+              notes: input.notes.trim(),
               priority: input.priority,
               energyRequirement: input.energyRequirement,
               estimatedMinutes: input.estimatedMinutes,
@@ -388,9 +449,9 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     }));
   },
 
-  addGoal: async (title, description) => {
-    if (!title.trim()) return;
-    const goal = await StepwiseBridge.createGoal(title, description, null);
+  addGoal: async (input) => {
+    if (!input.title.trim()) return;
+    const goal = await StepwiseBridge.createGoal(input);
     set((s) => {
       const goals = [goal, ...s.goals];
       if (!isTauriRuntime()) {
@@ -399,6 +460,92 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
         saveLocalData(local);
       }
       return { goals };
+    });
+  },
+
+  toggleGoalCompleted: async (goalId) => {
+    await StepwiseBridge.toggleGoalCompleted(goalId);
+    set((s) => {
+      const goals = s.goals.map((g) => (g.id === goalId ? { ...g, completed: !g.completed } : g));
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.goals = goals;
+        saveLocalData(local);
+      }
+      return { goals };
+    });
+  },
+
+  deleteGoal: async (goalId) => {
+    await StepwiseBridge.deleteGoal(goalId);
+    set((s) => {
+      const goals = s.goals.filter((g) => g.id !== goalId);
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.goals = goals;
+        saveLocalData(local);
+      }
+      return { goals };
+    });
+  },
+
+  linkTaskToGoal: async (goalId, taskId) => {
+    await StepwiseBridge.linkTaskToGoal(goalId, taskId);
+    set((s) => {
+      const goals = s.goals.map((g) =>
+        g.id === goalId && !g.taskIds.includes(taskId)
+          ? { ...g, taskIds: [...g.taskIds, taskId] }
+          : g,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.goals = goals;
+        saveLocalData(local);
+      }
+      return { goals };
+    });
+  },
+
+  addReward: async (input) => {
+    if (!input.title.trim()) return;
+    const reward = await StepwiseBridge.createReward(input);
+    set((s) => {
+      const rewards = [reward, ...s.rewards];
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.rewards = rewards;
+        saveLocalData(local);
+      }
+      return { rewards };
+    });
+  },
+
+  toggleRewardClaimed: async (rewardId) => {
+    await StepwiseBridge.toggleRewardClaimed(rewardId);
+    const now = new Date().toISOString();
+    set((s) => {
+      const rewards = s.rewards.map((r) =>
+        r.id === rewardId ? { ...r, claimed: !r.claimed, claimedAt: !r.claimed ? now : null } : r,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.rewards = rewards;
+        saveLocalData(local);
+      }
+      return { rewards };
+    });
+  },
+
+  deleteReward: async (rewardId) => {
+    await StepwiseBridge.deleteReward(rewardId);
+    set((s) => {
+      const rewards = s.rewards.filter((r) => r.id !== rewardId);
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.rewards = rewards;
+        saveLocalData(local);
+      }
+      return { rewards };
     });
   },
 

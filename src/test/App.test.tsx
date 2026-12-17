@@ -2,19 +2,22 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import App from '../App';
 
-describe('Wednesday App', () => {
-  it('renders Home calendar dashboard and navigation sections', async () => {
+describe('PACE App', () => {
+  it('renders Home calendar dashboard, onboarding, and navigation sections', async () => {
     render(<App />);
-    expect(await screen.findByText('Wednesday')).toBeInTheDocument();
+    expect(await screen.findByText('PACE')).toBeInTheDocument();
     expect(screen.getByLabelText('Daily progress calendar')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Tasks/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Backlog/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Scheduler/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Goals/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Progress/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Settings/i })).toBeInTheDocument();
   });
 
   it('supports quick-add in compact widget and edit/delete in Tasks panel', async () => {
     render(<App />);
-    await screen.findByText('Wednesday');
+    await screen.findByText('PACE');
 
     // Switch to Compact Widget and quick-add a task
     fireEvent.click(screen.getByRole('button', { name: /Switch to compact widget/i }));
@@ -37,5 +40,14 @@ describe('Wednesday App', () => {
     expect(screen.getByRole('dialog', { name: /Confirm delete task/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Confirm Delete/i }));
     await waitFor(() => expect(screen.queryByText('Watch React 19 video')).not.toBeInTheDocument());
+  });
+
+  it('switches themes in Settings and persists selection', async () => {
+    render(<App />);
+    await screen.findByText('PACE');
+    fireEvent.click(screen.getByRole('button', { name: /^Settings$/i }));
+    expect(await screen.findByText(/Carbon & Crisp Emerald/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Switch Theme/i }));
+    expect(await screen.findByText(/Warm Paper & Terracotta/i)).toBeInTheDocument();
   });
 });

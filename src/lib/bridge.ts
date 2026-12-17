@@ -3,13 +3,17 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   CreateReminderInputSchema,
+  type AppPreferences,
+  type CreateGoalInput,
   type CreateReminderInput,
+  type CreateRewardInput,
   type CreateTaskInput,
   type Goal,
   type GuardianSettings,
   type ReconcileReport,
   type Reflection,
   type Reminder,
+  type Reward,
   type ScheduleBucket,
   type Subtask,
   type SystemTelemetry,
@@ -25,12 +29,23 @@ export function isTauriRuntime(): boolean {
 export interface PersistedLocalData {
   tasks: Task[];
   goals: Goal[];
+  rewards?: Reward[];
   reminders: Reminder[];
   reflections: Reflection[];
   guardianSettings?: GuardianSettings;
+  appPreferences?: AppPreferences;
 }
 
-const STORAGE_KEY = 'stepwise_local_data_v1';
+const STORAGE_KEY = 'pace_local_data_v1';
+
+const DEFAULT_APP_PREFERENCES: AppPreferences = {
+  theme: 'dark',
+  onboardingCompleted: false,
+  widgetAlwaysOnTop: true,
+  widgetX: null,
+  widgetY: null,
+  launchOnStartup: false,
+};
 
 const DEFAULT_GUARDIAN_SETTINGS: GuardianSettings = {
   lowMemoryEnterMb: 1024,
@@ -138,11 +153,29 @@ function seedInitialData(): PersistedLocalData {
         id: 'goal-seed-1',
         title: 'Prepare for Technical Interviews',
         description: 'Steady, low-stress weekly progress without burnout.',
+        durationType: 'Weekly',
+        targetValue: 3,
+        unit: 'sessions',
+        startDate: now.slice(0, 10),
         targetDate: null,
+        completed: false,
         archived: false,
         taskIds: [task1Id, task3Id],
         createdAt: now,
         updatedAt: now,
+      },
+    ],
+    rewards: [
+      {
+        id: 'reward-seed-1',
+        goalId: 'goal-seed-1',
+        title: 'Relaxed coffee & walk break',
+        description: 'Celebrate completing your weekly focus target.',
+        budget: '$10',
+        criteria: 'Complete 3 interview prep sessions',
+        claimed: false,
+        claimedAt: null,
+        createdAt: now,
       },
     ],
     reminders: [
@@ -161,12 +194,13 @@ function seedInitialData(): PersistedLocalData {
     ],
     reflections: [],
     guardianSettings: DEFAULT_GUARDIAN_SETTINGS,
+    appPreferences: DEFAULT_APP_PREFERENCES,
   };
 }
 
 export function loadLocalData(): PersistedLocalData {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem('stepwise_local_data_v1');
     if (!raw) {
       const seeded = seedInitialData();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
@@ -324,21 +358,106 @@ export const StepwiseBridge = {
     return loadLocalData().goals;
   },
 
-  async createGoal(title: string, description: string, targetDate: string | null): Promise<Goal> {
+  async createGoal(input: CreateGoalInput): Promise<Goal> {
     if (isTauriRuntime()) {
-      return invoke<Goal>('create_goal', { title, description, targetDate });
+      return invoke<Goal>('create_goal', { input });
     }
     const now = new Date().toISOString();
     return {
       id: crypto.randomUUID(),
-      title: title.trim(),
-      description: description.trim(),
-      targetDate,
+      title: input.title.trim(),
+      description: input.description.trim(),
+      durationType: input.durationType,
+      targetValue: Math.max(1, input.targetValue),
+      unit: input.unit.trim() || 'tasks',
+      startDate: input.startDate,
+      targetDate: input.targetDate,
+      completed: false,
       archived: false,
       taskIds: [],
       createdAt: now,
       updatedAt: now,
     };
+  },
+
+  async toggleGoalCompleted(goalId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('toggle_goal_completed', { goalId });
+    }
+    return true;
+  },
+
+  async deleteGoal(goalId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_goal', { goalId });
+    }
+  },
+
+  async linkTaskToGoal(goalId: string, taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('link_task_to_goal', { goalId, taskId });
+    }
+  },
+
+  async listRewards(): Promise<Reward[]> {
+    if (isTauriRuntime()) {
+      return invoke<Reward[]>('list_rewards');
+    }
+    return loadLocalData().rewards ?? [];
+  },
+
+  async createReward(input: CreateRewardInput): Promise<Reward> {
+    if (isTauriRuntime()) {
+      return invoke<Reward>('create_reward', { input });
+    }
+    return {
+      id: crypto.randomUUID(),
+      goalId: input.goalId,
+      title: input.title.trim(),
+      description: input.description.trim(),
+      budget: input.budget.trim(),
+      criteria: input.criteria.trim(),
+      claimed: false,
+      claimedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+  },
+
+  async toggleRewardClaimed(rewardId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('toggle_reward_claimed', { rewardId });
+    }
+    return true;
+  },
+
+  async deleteReward(rewardId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_reward', { rewardId });
+    }
+  },
+
+  async getAppPreferences(): Promise<AppPreferences> {
+    if (isTauriRuntime()) {
+      return invoke<AppPreferences>('get_app_preferences');
+    }
+    return loadLocalData().appPreferences ?? DEFAULT_APP_PREFERENCES;
+  },
+
+  async saveAppPreferences(prefs: AppPreferences): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('save_app_preferences', { prefs });
+    } else {
+      const data = loadLocalData();
+      data.appPreferences = prefs;
+      saveLocalData(data);
+    }
+  },
+
+  async getDataLocation(): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('get_data_location');
+    }
+    return 'Browser localStorage (pace_local_data_v1)';
   },
 
   async listReminders(): Promise<Reminder[]> {

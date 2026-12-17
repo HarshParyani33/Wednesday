@@ -24,8 +24,12 @@ use error::AppResult;
 use guardian::ResourceGuardian;
 
 /// Canonical database directory shared by both the main app and `--notify` headless mode.
-/// Preserves backward compatibility with legacy `STEPWISE_DATA_DIR` and `%LOCALAPPDATA%\STEPWISE\stepwise.db`.
+/// Preserves backward compatibility with legacy `WEDNESDAY_DATA_DIR`, `STEPWISE_DATA_DIR`,
+/// `%LOCALAPPDATA%\Wednesday\wednesday.db`, and `%LOCALAPPDATA%\STEPWISE\stepwise.db`.
 pub fn canonical_data_dir() -> std::path::PathBuf {
+    if let Some(custom) = std::env::var_os("PACE_DATA_DIR") {
+        return std::path::PathBuf::from(custom);
+    }
     if let Some(custom) = std::env::var_os("WEDNESDAY_DATA_DIR") {
         return std::path::PathBuf::from(custom);
     }
@@ -35,7 +39,7 @@ pub fn canonical_data_dir() -> std::path::PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Wednesday")
+        .join("PACE")
 }
 
 pub fn log_event(message: &str) {
@@ -43,7 +47,7 @@ pub fn log_event(message: &str) {
     eprint!("{line}");
     let log_dir = canonical_data_dir().join("logs");
     if std::fs::create_dir_all(&log_dir).is_ok() {
-        let log_file = log_dir.join("wednesday.log");
+        let log_file = log_dir.join("pace.log");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -55,27 +59,33 @@ pub fn log_event(message: &str) {
 }
 
 fn resolve_and_migrate_db_path(data_dir: &std::path::Path) -> AppResult<std::path::PathBuf> {
-    let preferred = data_dir.join("wednesday.db");
+    let preferred = data_dir.join("pace.db");
     if preferred.exists() {
         return Ok(preferred);
     }
 
-    // Legacy file inside the same custom directory (e.g., STEPWISE_DATA_DIR/stepwise.db)
-    let local_legacy = data_dir.join("stepwise.db");
-    if local_legacy.exists() {
-        migrate_legacy_database(&local_legacy, &preferred)?;
-        return Ok(preferred);
+    // Legacy files inside the same custom directory (e.g., WEDNESDAY_DATA_DIR or STEPWISE_DATA_DIR)
+    for legacy_name in ["wednesday.db", "stepwise.db"] {
+        let local_legacy = data_dir.join(legacy_name);
+        if local_legacy.exists() {
+            migrate_legacy_database(&local_legacy, &preferred)?;
+            return Ok(preferred);
+        }
     }
 
-    // Legacy file in %LOCALAPPDATA%\STEPWISE\stepwise.db when using default %LOCALAPPDATA%\Wednesday
-    if std::env::var_os("WEDNESDAY_DATA_DIR").is_none()
+    // Legacy files in %LOCALAPPDATA%\Wednesday or %LOCALAPPDATA%\STEPWISE
+    if std::env::var_os("PACE_DATA_DIR").is_none()
+        && std::env::var_os("WEDNESDAY_DATA_DIR").is_none()
         && std::env::var_os("STEPWISE_DATA_DIR").is_none()
     {
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
         {
-            let legacy_global = local_app_data.join("STEPWISE").join("stepwise.db");
-            if legacy_global.exists() {
-                migrate_legacy_database(&legacy_global, &preferred)?;
+            for (folder, file) in [("Wednesday", "wednesday.db"), ("STEPWISE", "stepwise.db")] {
+                let legacy_global = local_app_data.join(folder).join(file);
+                if legacy_global.exists() {
+                    migrate_legacy_database(&legacy_global, &preferred)?;
+                    return Ok(preferred);
+                }
             }
         }
     }
@@ -114,7 +124,7 @@ pub fn run_notify_mode(reminder_id: &str) -> i32 {
         }
     };
 
-    if let Err(e) = windows::show_native_notification("Wednesday Reminder", &reminder.title) {
+    if let Err(e) = windows::show_native_notification("PACE Reminder", &reminder.title) {
         let err_msg = e.to_string();
         log_event(&format!(
             "Notification delivery failed for reminder {reminder_id}: {err_msg}"
@@ -206,7 +216,7 @@ pub fn run() {
                 app_data_dir,
             });
 
-            let show_item = MenuItem::with_id(app, "show", "Show Wednesday", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Show PACE", true, None::<&str>)?;
             let gaming_item =
                 MenuItem::with_id(app, "gaming", "Toggle Gaming Mode", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -332,7 +342,16 @@ pub fn run() {
             commands::get_next_recommendation,
             commands::list_goals,
             commands::create_goal,
+            commands::toggle_goal_completed,
+            commands::delete_goal,
             commands::link_task_to_goal,
+            commands::list_rewards,
+            commands::create_reward,
+            commands::toggle_reward_claimed,
+            commands::delete_reward,
+            commands::get_app_preferences,
+            commands::save_app_preferences,
+            commands::get_data_location,
             commands::list_reminders,
             commands::create_reminder,
             commands::snooze_reminder,
@@ -352,5 +371,5 @@ pub fn run() {
             commands::export_tasks_csv,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Wednesday");
+        .expect("error while running PACE");
 }
