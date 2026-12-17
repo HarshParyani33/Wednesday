@@ -16,6 +16,7 @@ import { GoalsPanel, ProgressPanel } from './components/GoalsAndProgressPanel';
 import { SchedulerPanel } from './components/SchedulerPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TaskListPanel } from './components/TaskListPanel';
+import { StepwiseBridge } from './lib/bridge';
 import { useStepwiseStore } from './store/useStepwiseStore';
 import type { AppSection } from './types/stepwise';
 
@@ -38,6 +39,7 @@ export default function App() {
   const toggleWidgetCompact = useStepwiseStore((s) => s.toggleWidgetCompact);
   const theme = useStepwiseStore((s) => s.theme);
   const telemetry = useStepwiseStore((s) => s.telemetry);
+  const setTelemetry = useStepwiseStore((s) => s.setTelemetry);
   const tasks = useStepwiseStore((s) => s.tasks);
   const getRecommendedTask = useStepwiseStore((s) => s.getRecommendedTask);
   const getPendingSuggestions = useStepwiseStore((s) => s.getPendingSuggestions);
@@ -48,11 +50,25 @@ export default function App() {
     }
   }, [initialized, initialize]);
 
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void StepwiseBridge.subscribeTelemetry(setTelemetry).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [setTelemetry]);
+
+  const lowResource = telemetry.guardianState !== 'Normal' || telemetry.gamingModeActive;
   const rootClass = `min-h-screen ${theme === 'light' ? 'theme-light' : ''}`;
 
   if (widgetCompact) {
     return (
-      <div className={`${rootClass} flex items-center justify-center p-4`}>
+      <div
+        data-low-resource={lowResource ? 'true' : 'false'}
+        className={`${rootClass} flex items-center justify-center p-4`}
+      >
         <CompactWidget />
       </div>
     );
@@ -64,6 +80,7 @@ export default function App() {
 
   return (
     <div
+      data-low-resource={lowResource ? 'true' : 'false'}
       className={`${rootClass} flex min-h-screen flex-col md:flex-row`}
       style={{ backgroundColor: 'var(--sw-bg)', color: 'var(--sw-text)' }}
     >

@@ -140,6 +140,16 @@ pub fn cancel_scheduled_reminder(reminder_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Converts a UTC RFC3339 timestamp to local `(MM/DD/YYYY, HH:MM)` for `schtasks.exe`.
+pub fn format_trigger_for_schtasks(trigger_at_utc: &str) -> Option<(String, String)> {
+    let dt = chrono::DateTime::parse_from_rfc3339(trigger_at_utc).ok()?;
+    let local = dt.with_timezone(&chrono::Local);
+    Some((
+        local.format("%m/%d/%Y").to_string(),
+        local.format("%H:%M").to_string(),
+    ))
+}
+
 /// Displays a native Windows toast notification via PowerShell WinRT toast API.
 pub fn show_native_notification(title: &str, body: &str) -> AppResult<()> {
     let safe_title = title.replace('\'', "''");

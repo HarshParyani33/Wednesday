@@ -12,7 +12,7 @@ export function GoalsPanel() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    addGoal(title, description);
+    void addGoal(title, description);
     setTitle('');
     setDescription('');
   };
@@ -127,7 +127,7 @@ export function ProgressPanel() {
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
     if (!accomplished.trim() && !difficult.trim() && !improve.trim()) return;
-    saveReflection({
+    void saveReflection({
       weekStart: new Date().toISOString().slice(0, 10),
       accomplished: accomplished.trim(),
       difficult: difficult.trim(),

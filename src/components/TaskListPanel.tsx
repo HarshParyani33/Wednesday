@@ -7,6 +7,7 @@ export function TaskListPanel() {
   const tasks = useStepwiseStore((s) => s.tasks);
   const addTask = useStepwiseStore((s) => s.addTask);
   const updateTaskStatus = useStepwiseStore((s) => s.updateTaskStatus);
+  const addSubtask = useStepwiseStore((s) => s.addSubtask);
   const toggleSubtask = useStepwiseStore((s) => s.toggleSubtask);
   const postponeTask = useStepwiseStore((s) => s.postponeTask);
 
@@ -15,6 +16,7 @@ export function TaskListPanel() {
   const [priority, setPriority] = useState<Priority>('Medium');
   const [energy, setEnergy] = useState<EnergyLevel>('Medium');
   const [estimatedMinutes, setEstimatedMinutes] = useState('25');
+  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -184,7 +186,7 @@ export function TaskListPanel() {
                 {!isDone && (
                   <button
                     type="button"
-                    onClick={() => postponeTask(task.id)}
+                    onClick={() => void postponeTask(task.id)}
                     className="rounded-lg border px-2.5 py-1 text-xs"
                     style={{ borderColor: 'var(--sw-border)' }}
                   >
@@ -193,26 +195,54 @@ export function TaskListPanel() {
                 )}
               </div>
 
-              {task.subtasks.length > 0 && (
-                <ul
-                  className="mt-3 space-y-1 border-t pt-2.5"
-                  style={{ borderColor: 'var(--sw-border)' }}
-                >
-                  {task.subtasks.map((sub) => (
-                    <li key={sub.id} className="flex items-center gap-2 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={sub.completed}
-                        onChange={() => toggleSubtask(task.id, sub.id)}
-                        aria-label={sub.title}
-                      />
-                      <span className={sub.completed ? 'line-through opacity-60' : ''}>
-                        {sub.title}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <div className="mt-3 border-t pt-2.5" style={{ borderColor: 'var(--sw-border)' }}>
+                {task.subtasks.length > 0 && (
+                  <ul className="mb-2 space-y-1">
+                    {task.subtasks.map((sub) => (
+                      <li key={sub.id} className="flex items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={sub.completed}
+                          onChange={() => void toggleSubtask(task.id, sub.id)}
+                          aria-label={sub.title}
+                        />
+                        <span className={sub.completed ? 'line-through opacity-60' : ''}>
+                          {sub.title}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={subtaskDrafts[task.id] ?? ''}
+                    onChange={(e) =>
+                      setSubtaskDrafts((prev) => ({ ...prev, [task.id]: e.target.value }))
+                    }
+                    placeholder="Add subtask..."
+                    aria-label={`Add subtask for ${task.title}`}
+                    className="flex-1 rounded border px-2 py-1 text-xs"
+                    style={{
+                      backgroundColor: 'var(--sw-surface-elevated)',
+                      borderColor: 'var(--sw-border)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const draft = subtaskDrafts[task.id] ?? '';
+                      if (!draft.trim()) return;
+                      void addSubtask(task.id, draft);
+                      setSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
+                    }}
+                    className="rounded border px-2 py-1 text-xs"
+                    style={{ borderColor: 'var(--sw-border)' }}
+                  >
+                    + Step
+                  </button>
+                </div>
+              </div>
             </article>
           );
         })}

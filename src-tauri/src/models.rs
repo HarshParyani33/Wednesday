@@ -196,6 +196,38 @@ pub enum GuardianState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CreateReminderInput {
+    pub task_id: Option<String>,
+    pub title: String,
+    pub kind: String,
+    pub trigger_at: String,
+    pub recurrence_rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardianSettings {
+    pub low_memory_enter_mb: u64,
+    pub low_memory_exit_mb: u64,
+    pub critical_enter_mb: u64,
+    pub critical_sustained_samples: u8,
+    pub sample_interval_secs: u64,
+}
+
+impl Default for GuardianSettings {
+    fn default() -> Self {
+        Self {
+            low_memory_enter_mb: 4096,
+            low_memory_exit_mb: 4352,
+            critical_enter_mb: 2048,
+            critical_sustained_samples: 3,
+            sample_interval_secs: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemTelemetry {
     pub available_ram_mb: u64,
     pub total_ram_mb: u64,

@@ -73,7 +73,7 @@ export function BacklogPanel() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => rejectSuggestion(sug.id)}
+                  onClick={() => void rejectSuggestion(sug)}
                   className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium"
                   style={{ borderColor: 'var(--sw-border)' }}
                 >
@@ -83,8 +83,8 @@ export function BacklogPanel() {
                 <button
                   type="button"
                   onClick={() => {
-                    postponeTask(sug.taskId);
-                    rejectSuggestion(sug.id);
+                    void postponeTask(sug.taskId);
+                    void rejectSuggestion(sug);
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium"
                   style={{ borderColor: 'var(--sw-border)' }}

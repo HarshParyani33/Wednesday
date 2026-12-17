@@ -115,6 +115,22 @@ export interface Reflection {
   updatedAt: string;
 }
 
+export interface CreateReminderInput {
+  taskId: string | null;
+  title: string;
+  kind: 'OneTime' | 'Recurring' | 'Deadline' | 'FollowUp';
+  triggerAt: string;
+  recurrenceRule: string | null;
+}
+
+export interface GuardianSettings {
+  lowMemoryEnterMb: number;
+  lowMemoryExitMb: number;
+  criticalEnterMb: number;
+  criticalSustainedSamples: number;
+  sampleIntervalSecs: number;
+}
+
 export type GuardianState = 'Normal' | 'LowMemory' | 'Critical';
 
 export interface SystemTelemetry {

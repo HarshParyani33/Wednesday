@@ -3,9 +3,11 @@ import { isTauriRuntime, loadLocalData, saveLocalData, StepwiseBridge } from '..
 import { evaluateBacklogSuggestions, recommendNextTask } from '../lib/engine';
 import type {
   AppSection,
+  CreateReminderInput,
   CreateTaskInput,
   EnergyLevel,
   Goal,
+  GuardianSettings,
   Priority,
   PrioritySuggestion,
   Reflection,
@@ -28,6 +30,7 @@ interface StepwiseState {
   availableMinutes: number;
   currentEnergy: EnergyLevel;
   telemetry: SystemTelemetry;
+  guardianSettings: GuardianSettings;
   initialized: boolean;
 
   initialize: () => Promise<void>;
@@ -36,15 +39,21 @@ interface StepwiseState {
   toggleTheme: () => void;
   setAvailableMinutes: (minutes: number) => void;
   setCurrentEnergy: (energy: EnergyLevel) => void;
+  setTelemetry: (telemetry: SystemTelemetry) => void;
   addTask: (input: CreateTaskInput) => Promise<void>;
   updateTaskStatus: (taskId: string, status: TaskStatus) => Promise<void>;
-  updateTaskBucket: (taskId: string, bucket: ScheduleBucket | null) => void;
-  toggleSubtask: (taskId: string, subtaskId: string) => void;
-  postponeTask: (taskId: string) => void;
+  updateTaskBucket: (taskId: string, bucket: ScheduleBucket | null) => Promise<void>;
+  addSubtask: (taskId: string, title: string) => Promise<void>;
+  toggleSubtask: (taskId: string, subtaskId: string) => Promise<void>;
+  postponeTask: (taskId: string) => Promise<void>;
   acceptSuggestion: (suggestion: PrioritySuggestion) => Promise<void>;
-  rejectSuggestion: (suggestionId: string) => void;
-  addGoal: (title: string, description: string) => void;
-  saveReflection: (reflection: Omit<Reflection, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  rejectSuggestion: (suggestion: PrioritySuggestion) => Promise<void>;
+  addGoal: (title: string, description: string) => Promise<void>;
+  saveReflection: (reflection: Omit<Reflection, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  createReminder: (input: CreateReminderInput) => Promise<void>;
+  snoozeReminder: (reminderId: string, minutes: number) => Promise<void>;
+  cancelReminder: (reminderId: string) => Promise<void>;
+  updateGuardianSettings: (settings: GuardianSettings) => Promise<void>;
   toggleGamingMode: () => Promise<void>;
   refreshTelemetry: () => Promise<void>;
   getPendingSuggestions: () => PrioritySuggestion[];
@@ -72,17 +81,25 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     gamingModeActive: false,
     detectedGameProcess: null,
   },
+  guardianSettings: {
+    lowMemoryEnterMb: 4096,
+    lowMemoryExitMb: 4352,
+    criticalEnterMb: 2048,
+    criticalSustainedSamples: 3,
+    sampleIntervalSecs: 10,
+  },
   initialized: false,
 
   initialize: async () => {
-    const [tasks, goals, reminders, reflections, telemetry] = await Promise.all([
+    const [tasks, goals, reminders, reflections, telemetry, guardianSettings] = await Promise.all([
       StepwiseBridge.listTasks(),
       StepwiseBridge.listGoals(),
       StepwiseBridge.listReminders(),
       StepwiseBridge.listReflections(),
       StepwiseBridge.getSystemTelemetry(),
+      StepwiseBridge.getGuardianSettings(),
     ]);
-    set({ tasks, goals, reminders, reflections, telemetry, initialized: true });
+    set({ tasks, goals, reminders, reflections, telemetry, guardianSettings, initialized: true });
   },
 
   setActiveSection: (section) => set({ activeSection: section }),
@@ -90,6 +107,7 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   toggleTheme: () => set((s) => ({ theme: s.theme === 'dark' ? 'light' : 'dark' })),
   setAvailableMinutes: (minutes) => set({ availableMinutes: minutes }),
   setCurrentEnergy: (energy) => set({ currentEnergy: energy }),
+  setTelemetry: (telemetry) => set({ telemetry }),
 
   addTask: async (input) => {
     const created = await StepwiseBridge.createTask(input);
@@ -97,6 +115,7 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   },
 
   updateTaskStatus: async (taskId, status) => {
+    await StepwiseBridge.updateTaskStatus(taskId, status);
     const now = new Date().toISOString();
     set((s) => {
       const updated = s.tasks.map((t) =>
@@ -118,7 +137,8 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     });
   },
 
-  updateTaskBucket: (taskId, bucket) => {
+  updateTaskBucket: async (taskId, bucket) => {
+    await StepwiseBridge.updateTaskBucket(taskId, bucket);
     const now = new Date().toISOString();
     set((s) => {
       const updated = s.tasks.map((t) =>
@@ -133,7 +153,25 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     });
   },
 
-  toggleSubtask: (taskId, subtaskId) => {
+  addSubtask: async (taskId, title) => {
+    if (!title.trim()) return;
+    const created = await StepwiseBridge.addSubtask(taskId, title);
+    const now = new Date().toISOString();
+    set((s) => {
+      const updated = s.tasks.map((t) =>
+        t.id === taskId ? { ...t, updatedAt: now, subtasks: [...t.subtasks, created] } : t,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.tasks = updated;
+        saveLocalData(local);
+      }
+      return { tasks: updated };
+    });
+  },
+
+  toggleSubtask: async (taskId, subtaskId) => {
+    await StepwiseBridge.toggleSubtask(subtaskId);
     const now = new Date().toISOString();
     set((s) => {
       const updated = s.tasks.map((t) =>
@@ -156,7 +194,8 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     });
   },
 
-  postponeTask: (taskId) => {
+  postponeTask: async (taskId) => {
+    await StepwiseBridge.postponeTask(taskId);
     const now = new Date().toISOString();
     set((s) => {
       const updated = s.tasks.map((t) =>
@@ -178,6 +217,11 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   },
 
   acceptSuggestion: async (suggestion) => {
+    await StepwiseBridge.acceptPrioritySuggestion(
+      suggestion.taskId,
+      suggestion.suggestedPriority,
+      suggestion.explanation,
+    );
     const now = new Date().toISOString();
     set((s) => {
       const updated = s.tasks.map((t) =>
@@ -197,24 +241,21 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     });
   },
 
-  rejectSuggestion: (suggestionId) => {
+  rejectSuggestion: async (suggestion) => {
+    await StepwiseBridge.rejectPrioritySuggestion(
+      suggestion.taskId,
+      suggestion.currentPriority,
+      suggestion.suggestedPriority,
+      suggestion.explanation,
+    );
     set((s) => ({
-      dismissedSuggestionIds: [...s.dismissedSuggestionIds, suggestionId],
+      dismissedSuggestionIds: [...s.dismissedSuggestionIds, suggestion.id],
     }));
   },
 
-  addGoal: (title, description) => {
-    const now = new Date().toISOString();
-    const goal: Goal = {
-      id: crypto.randomUUID(),
-      title: title.trim(),
-      description: description.trim(),
-      targetDate: null,
-      archived: false,
-      taskIds: [],
-      createdAt: now,
-      updatedAt: now,
-    };
+  addGoal: async (title, description) => {
+    if (!title.trim()) return;
+    const goal = await StepwiseBridge.createGoal(title, description, null);
     set((s) => {
       const goals = [goal, ...s.goals];
       if (!isTauriRuntime()) {
@@ -226,14 +267,8 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     });
   },
 
-  saveReflection: (input) => {
-    const now = new Date().toISOString();
-    const item: Reflection = {
-      id: crypto.randomUUID(),
-      ...input,
-      createdAt: now,
-      updatedAt: now,
-    };
+  saveReflection: async (input) => {
+    const item = await StepwiseBridge.saveReflection(input);
     set((s) => {
       const reflections = [item, ...s.reflections];
       if (!isTauriRuntime()) {
@@ -243,6 +278,49 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
       }
       return { reflections };
     });
+  },
+
+  createReminder: async (input) => {
+    const created = await StepwiseBridge.createReminder(input);
+    set((s) => ({ reminders: [...s.reminders, created] }));
+  },
+
+  snoozeReminder: async (reminderId, minutes) => {
+    const snoozedUntil = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+    await StepwiseBridge.snoozeReminder(reminderId, snoozedUntil);
+    set((s) => {
+      const reminders = s.reminders.map((r) =>
+        r.id === reminderId
+          ? { ...r, status: 'Snoozed' as const, triggerAt: snoozedUntil, snoozedUntil }
+          : r,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.reminders = reminders;
+        saveLocalData(local);
+      }
+      return { reminders };
+    });
+  },
+
+  cancelReminder: async (reminderId) => {
+    await StepwiseBridge.cancelReminder(reminderId);
+    set((s) => {
+      const reminders = s.reminders.map((r) =>
+        r.id === reminderId ? { ...r, status: 'Cancelled' as const } : r,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.reminders = reminders;
+        saveLocalData(local);
+      }
+      return { reminders };
+    });
+  },
+
+  updateGuardianSettings: async (settings) => {
+    await StepwiseBridge.updateGuardianSettings(settings);
+    set({ guardianSettings: settings });
   },
 
   toggleGamingMode: async () => {

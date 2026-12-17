@@ -47,3 +47,10 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+[data-low-resource='true'] *,
+[data-low-resource='true'] *::before,
+[data-low-resource='true'] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}

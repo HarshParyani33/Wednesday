@@ -55,3 +55,23 @@
 - **Reasoning:** Enables immediate `npm run dev` / `npm test` verification while keeping Tauri IPC as the real desktop persistence path.
 - **Consequences:** Must clearly distinguish browser-fallback tests from native Tauri integration tests.
 - **Status:** Accepted.
+
+---
+
+## ADR-006: Unify Main App & `--notify` Database Path via `canonical_data_dir()`
+- **Date:** 2026-12-17
+- **Context:** Initial scaffold used Tauri's `app.path().app_data_dir()` (`%APPDATA%\com.wednesday.stepwise`) in `setup()`, while headless `--notify` mode used `%LOCALAPPDATA%\STEPWISE`.
+- **Options Considered:** (A) Replicate Tauri's Roaming path in `--notify`, (B) Use a single `canonical_data_dir()` (`%LOCALAPPDATA%\STEPWISE`, overridable via `STEPWISE_DATA_DIR`) in both paths.
+- **Decision:** Use `canonical_data_dir()` in both `setup()` and `run_notify_mode()`.
+- **Reasoning:** Guarantees the main app and Windows Task Scheduler `--notify` process read/write the exact same `stepwise.db` file and allows deterministic CLI testing via `STEPWISE_DATA_DIR`.
+- **Consequences:** Local app data lives in `%LOCALAPPDATA%\STEPWISE\stepwise.db`.
+- **Status:** Accepted.
+
+---
+
+## ADR-007: Canonical Documentation Naming (`Readme.md` / `SystemRequirements.md`)
+- **Date:** 2026-12-17
+- **Context:** Workspace docs referenced both `README.md`/`Readme.md` and `SYSTEM_REQUIREMENTS.md`/`SystemRequirements.md`.
+- **Decision:** Standardize all workspace documentation references on `Readme.md` and `SystemRequirements.md` (matching the preserved user-provided filenames on disk).
+- **Reasoning:** Avoids renaming protected source-of-truth files while keeping cross-references consistent.
+- **Status:** Accepted.

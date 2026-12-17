@@ -1,11 +1,17 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  CreateReminderInput,
   CreateTaskInput,
   Goal,
+  GuardianSettings,
   Reflection,
   Reminder,
+  ScheduleBucket,
+  Subtask,
   SystemTelemetry,
   Task,
+  TaskStatus,
 } from '../types/stepwise';
 
 export function isTauriRuntime(): boolean {
@@ -17,9 +23,18 @@ export interface PersistedLocalData {
   goals: Goal[];
   reminders: Reminder[];
   reflections: Reflection[];
+  guardianSettings?: GuardianSettings;
 }
 
 const STORAGE_KEY = 'stepwise_local_data_v1';
+
+const DEFAULT_GUARDIAN_SETTINGS: GuardianSettings = {
+  lowMemoryEnterMb: 4096,
+  lowMemoryExitMb: 4352,
+  criticalEnterMb: 2048,
+  criticalSustainedSamples: 3,
+  sampleIntervalSecs: 10,
+};
 
 function seedInitialData(): PersistedLocalData {
   const now = new Date().toISOString();
@@ -141,6 +156,7 @@ function seedInitialData(): PersistedLocalData {
       },
     ],
     reflections: [],
+    guardianSettings: DEFAULT_GUARDIAN_SETTINGS,
   };
 }
 
@@ -207,11 +223,94 @@ export const StepwiseBridge = {
     return task;
   },
 
+  async updateTaskStatus(taskId: string, status: TaskStatus): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('update_task_status', { taskId, status });
+    }
+  },
+
+  async updateTaskBucket(taskId: string, bucket: ScheduleBucket | null): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('update_task_bucket', { taskId, bucket });
+    }
+  },
+
+  async postponeTask(taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('postpone_task', { taskId });
+    }
+  },
+
+  async addSubtask(taskId: string, title: string): Promise<Subtask> {
+    if (isTauriRuntime()) {
+      return invoke<Subtask>('add_subtask', { taskId, title });
+    }
+    const now = new Date().toISOString();
+    return {
+      id: crypto.randomUUID(),
+      taskId,
+      title: title.trim(),
+      completed: false,
+      sortOrder: 0,
+      createdAt: now,
+    };
+  },
+
+  async toggleSubtask(subtaskId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('toggle_subtask', { subtaskId });
+    }
+    return true;
+  },
+
+  async acceptPrioritySuggestion(
+    taskId: string,
+    suggestedPriority: string,
+    reason: string,
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('accept_priority_suggestion', { taskId, suggestedPriority, reason });
+    }
+  },
+
+  async rejectPrioritySuggestion(
+    taskId: string,
+    currentPriority: string,
+    suggestedPriority: string,
+    reason: string,
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('reject_priority_suggestion', {
+        taskId,
+        currentPriority,
+        suggestedPriority,
+        reason,
+      });
+    }
+  },
+
   async listGoals(): Promise<Goal[]> {
     if (isTauriRuntime()) {
       return invoke<Goal[]>('list_goals');
     }
     return loadLocalData().goals;
+  },
+
+  async createGoal(title: string, description: string, targetDate: string | null): Promise<Goal> {
+    if (isTauriRuntime()) {
+      return invoke<Goal>('create_goal', { title, description, targetDate });
+    }
+    const now = new Date().toISOString();
+    return {
+      id: crypto.randomUUID(),
+      title: title.trim(),
+      description: description.trim(),
+      targetDate,
+      archived: false,
+      taskIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
   },
 
   async listReminders(): Promise<Reminder[]> {
@@ -221,11 +320,61 @@ export const StepwiseBridge = {
     return loadLocalData().reminders;
   },
 
+  async createReminder(input: CreateReminderInput): Promise<Reminder> {
+    if (isTauriRuntime()) {
+      return invoke<Reminder>('create_reminder', { input });
+    }
+    const now = new Date().toISOString();
+    const reminder: Reminder = {
+      id: crypto.randomUUID(),
+      taskId: input.taskId,
+      title: input.title.trim(),
+      kind: input.kind,
+      triggerAt: input.triggerAt,
+      recurrenceRule: input.recurrenceRule,
+      snoozedUntil: null,
+      status: 'Scheduled',
+      lastFiredAt: null,
+      createdAt: now,
+    };
+    const data = loadLocalData();
+    data.reminders = [...data.reminders, reminder];
+    saveLocalData(data);
+    return reminder;
+  },
+
+  async snoozeReminder(reminderId: string, snoozedUntil: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('snooze_reminder', { reminderId, snoozedUntil });
+    }
+  },
+
+  async cancelReminder(reminderId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('cancel_reminder', { reminderId });
+    }
+  },
+
   async listReflections(): Promise<Reflection[]> {
     if (isTauriRuntime()) {
       return invoke<Reflection[]>('list_reflections');
     }
     return loadLocalData().reflections;
+  },
+
+  async saveReflection(
+    input: Omit<Reflection, 'id' | 'createdAt' | 'updatedAt'>,
+  ): Promise<Reflection> {
+    if (isTauriRuntime()) {
+      return invoke<Reflection>('save_reflection', input);
+    }
+    const now = new Date().toISOString();
+    return {
+      id: crypto.randomUUID(),
+      ...input,
+      createdAt: now,
+      updatedAt: now,
+    };
   },
 
   async getSystemTelemetry(): Promise<SystemTelemetry> {
@@ -244,6 +393,23 @@ export const StepwiseBridge = {
     };
   },
 
+  async getGuardianSettings(): Promise<GuardianSettings> {
+    if (isTauriRuntime()) {
+      return invoke<GuardianSettings>('get_guardian_settings');
+    }
+    return loadLocalData().guardianSettings ?? DEFAULT_GUARDIAN_SETTINGS;
+  },
+
+  async updateGuardianSettings(settings: GuardianSettings): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('update_guardian_settings', { settings });
+    } else {
+      const data = loadLocalData();
+      data.guardianSettings = settings;
+      saveLocalData(data);
+    }
+  },
+
   async setGamingMode(enabled: boolean): Promise<boolean> {
     if (isTauriRuntime()) {
       return invoke<boolean>('set_gaming_mode', { enabled });
@@ -256,5 +422,40 @@ export const StepwiseBridge = {
       return invoke<string>('create_backup');
     }
     return JSON.stringify(loadLocalData(), null, 2);
+  },
+
+  async exportTasksJson(): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('export_tasks_json');
+    }
+    return JSON.stringify(loadLocalData().tasks, null, 2);
+  },
+
+  async exportTasksCsv(): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('export_tasks_csv');
+    }
+    const tasks = loadLocalData().tasks;
+    const header = 'id,title,priority,status,schedule_bucket,deadline,estimated_minutes\n';
+    return (
+      header +
+      tasks
+        .map(
+          (t) =>
+            `"${t.id}","${t.title.replace(/"/g, '""')}",${t.priority},${t.status},${t.scheduleBucket ?? ''},${t.deadline ?? ''},${t.estimatedMinutes ?? ''}`,
+        )
+        .join('\n')
+    );
+  },
+
+  async subscribeTelemetry(
+    onUpdate: (telemetry: SystemTelemetry) => void,
+  ): Promise<UnlistenFn | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return listen<SystemTelemetry>('stepwise://telemetry', (event) => {
+      onUpdate(event.payload);
+    });
   },
 };

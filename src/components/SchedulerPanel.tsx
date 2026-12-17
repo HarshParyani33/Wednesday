@@ -118,7 +118,7 @@ export function SchedulerPanel() {
                           aria-label={`Move ${t.title} to bucket`}
                           value={t.scheduleBucket ?? ''}
                           onChange={(e) =>
-                            updateTaskBucket(
+                            void updateTaskBucket(
                               t.id,
                               (e.target.value || null) as ScheduleBucket | null,
                             )
