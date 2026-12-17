@@ -66,17 +66,17 @@ mod tests {
     #[test]
     fn guardian_requires_sustained_critical_samples() {
         let mut g = ResourceGuardian::new(GuardianSettings::default());
-        assert_eq!(g.update(5000), GuardianState::Normal);
-        assert_eq!(g.update(1500), GuardianState::LowMemory);
-        assert_eq!(g.update(1500), GuardianState::LowMemory);
-        assert_eq!(g.update(1500), GuardianState::Critical);
+        assert_eq!(g.update(2000), GuardianState::Normal);
+        assert_eq!(g.update(250), GuardianState::LowMemory);
+        assert_eq!(g.update(250), GuardianState::LowMemory);
+        assert_eq!(g.update(250), GuardianState::Critical);
     }
 
     #[test]
     fn guardian_applies_hysteresis_before_returning_to_normal() {
         let mut g = ResourceGuardian::new(GuardianSettings::default());
-        assert_eq!(g.update(3500), GuardianState::LowMemory);
-        assert_eq!(g.update(4150), GuardianState::LowMemory);
-        assert_eq!(g.update(4400), GuardianState::Normal);
+        assert_eq!(g.update(900), GuardianState::LowMemory);
+        assert_eq!(g.update(1100), GuardianState::LowMemory);
+        assert_eq!(g.update(1300), GuardianState::Normal);
     }
 }

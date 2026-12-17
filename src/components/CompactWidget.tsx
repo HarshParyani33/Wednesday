@@ -1,10 +1,12 @@
-import { Maximize2, CheckCircle2, Bell, Sparkles } from 'lucide-react';
+import { Maximize2, CheckCircle2, Bell, Pin, Sparkles } from 'lucide-react';
 import { useStepwiseStore } from '../store/useStepwiseStore';
 
 export function CompactWidget() {
   const tasks = useStepwiseStore((s) => s.tasks);
   const reminders = useStepwiseStore((s) => s.reminders);
+  const widgetAlwaysOnTop = useStepwiseStore((s) => s.widgetAlwaysOnTop);
   const toggleWidgetCompact = useStepwiseStore((s) => s.toggleWidgetCompact);
+  const toggleWidgetAlwaysOnTop = useStepwiseStore((s) => s.toggleWidgetAlwaysOnTop);
   const updateTaskStatus = useStepwiseStore((s) => s.updateTaskStatus);
   const getRecommendedTask = useStepwiseStore((s) => s.getRecommendedTask);
 
@@ -27,26 +29,48 @@ export function CompactWidget() {
         borderColor: 'var(--sw-border)',
       }}
     >
-      <div className="mb-3 flex items-center justify-between">
-        <div>
+      <div data-tauri-drag-region className="mb-3 flex items-center justify-between">
+        <div data-tauri-drag-region>
           <p
+            data-tauri-drag-region
             className="text-xs font-medium uppercase tracking-wider"
             style={{ color: 'var(--sw-muted)' }}
           >
             {todayLabel}
           </p>
-          <h1 className="text-sm font-semibold">Wednesday</h1>
+          <h1 data-tauri-drag-region className="text-sm font-semibold">
+            Wednesday
+          </h1>
         </div>
-        <button
-          type="button"
-          onClick={toggleWidgetCompact}
-          aria-label="Expand to full dashboard"
-          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
-          style={{ borderColor: 'var(--sw-border)', backgroundColor: 'var(--sw-surface-elevated)' }}
-        >
-          <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-          Expand
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleWidgetAlwaysOnTop}
+            aria-label={widgetAlwaysOnTop ? 'Unpin widget from top' : 'Pin widget on top'}
+            title={widgetAlwaysOnTop ? 'Pinned on top' : 'Not pinned'}
+            className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
+            style={{
+              borderColor: widgetAlwaysOnTop ? 'var(--sw-accent)' : 'var(--sw-border)',
+              backgroundColor: 'var(--sw-surface-elevated)',
+              color: widgetAlwaysOnTop ? 'var(--sw-accent)' : 'var(--sw-text)',
+            }}
+          >
+            <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleWidgetCompact}
+            aria-label="Expand to full dashboard"
+            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium"
+            style={{
+              borderColor: 'var(--sw-border)',
+              backgroundColor: 'var(--sw-surface-elevated)',
+            }}
+          >
+            <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Expand
+          </button>
+        </div>
       </div>
 
       <div

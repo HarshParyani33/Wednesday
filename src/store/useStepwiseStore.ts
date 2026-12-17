@@ -27,6 +27,7 @@ interface StepwiseState {
   dismissedSuggestionIds: string[];
   activeSection: AppSection;
   widgetCompact: boolean;
+  widgetAlwaysOnTop: boolean;
   theme: 'dark' | 'light';
   availableMinutes: number;
   currentEnergy: EnergyLevel;
@@ -38,6 +39,7 @@ interface StepwiseState {
   initialize: () => Promise<void>;
   setActiveSection: (section: AppSection) => void;
   toggleWidgetCompact: () => void;
+  toggleWidgetAlwaysOnTop: () => void;
   toggleTheme: () => void;
   setAvailableMinutes: (minutes: number) => void;
   setCurrentEnergy: (energy: EnergyLevel) => void;
@@ -73,6 +75,7 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   dismissedSuggestionIds: [],
   activeSection: 'home',
   widgetCompact: false,
+  widgetAlwaysOnTop: true,
   theme: 'dark',
   availableMinutes: 30,
   currentEnergy: 'Medium',
@@ -87,9 +90,9 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     detectedGameProcess: null,
   },
   guardianSettings: {
-    lowMemoryEnterMb: 4096,
-    lowMemoryExitMb: 4352,
-    criticalEnterMb: 2048,
+    lowMemoryEnterMb: 1024,
+    lowMemoryExitMb: 1280,
+    criticalEnterMb: 384,
     criticalSustainedSamples: 3,
     sampleIntervalSecs: 10,
   },
@@ -120,7 +123,21 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   },
 
   setActiveSection: (section) => set({ activeSection: section }),
-  toggleWidgetCompact: () => set((s) => ({ widgetCompact: !s.widgetCompact })),
+  toggleWidgetCompact: () =>
+    set((s) => {
+      const nextCompact = !s.widgetCompact;
+      const alwaysOnTop = nextCompact ? s.widgetAlwaysOnTop : false;
+      void StepwiseBridge.setWidgetMode(nextCompact, alwaysOnTop);
+      return { widgetCompact: nextCompact };
+    }),
+  toggleWidgetAlwaysOnTop: () =>
+    set((s) => {
+      const nextPin = !s.widgetAlwaysOnTop;
+      if (s.widgetCompact) {
+        void StepwiseBridge.setWidgetMode(true, nextPin);
+      }
+      return { widgetAlwaysOnTop: nextPin };
+    }),
   toggleTheme: () => set((s) => ({ theme: s.theme === 'dark' ? 'light' : 'dark' })),
   setAvailableMinutes: (minutes) => set({ availableMinutes: minutes }),
   setCurrentEnergy: (energy) => set({ currentEnergy: energy }),

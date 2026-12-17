@@ -338,6 +338,7 @@ pub fn run() {
             commands::get_system_telemetry,
             commands::get_guardian_settings,
             commands::update_guardian_settings,
+            commands::set_widget_mode,
             commands::set_gaming_mode,
             commands::create_backup,
             commands::list_backups,

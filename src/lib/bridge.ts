@@ -32,9 +32,9 @@ export interface PersistedLocalData {
 const STORAGE_KEY = 'stepwise_local_data_v1';
 
 const DEFAULT_GUARDIAN_SETTINGS: GuardianSettings = {
-  lowMemoryEnterMb: 4096,
-  lowMemoryExitMb: 4352,
-  criticalEnterMb: 2048,
+  lowMemoryEnterMb: 1024,
+  lowMemoryExitMb: 1280,
+  criticalEnterMb: 384,
   criticalSustainedSamples: 3,
   sampleIntervalSecs: 10,
 };
@@ -418,6 +418,12 @@ export const StepwiseBridge = {
       const data = loadLocalData();
       data.guardianSettings = settings;
       saveLocalData(data);
+    }
+  },
+
+  async setWidgetMode(compact: boolean, alwaysOnTop: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('set_widget_mode', { compact, alwaysOnTop });
     }
   },
 

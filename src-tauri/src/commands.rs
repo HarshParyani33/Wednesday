@@ -187,6 +187,10 @@ pub fn collect_telemetry_snapshot(app: &AppHandle, state: &AppState) -> AppResul
     let gaming_mode_active = manual_gaming || detected_game.is_some();
 
     if guardian_state == GuardianState::Critical {
+        crate::log_event(&format!(
+            "Resource Guardian entered Critical state (available={} MB); flushing DB and exiting cleanly",
+            snap.available_ram_mb
+        ));
         if let Err(e) = reconcile_all_reminders(&state.db) {
             crate::log_event(&format!(
                 "Critical shutdown reminder reconciliation failed: {e}"
@@ -411,6 +415,23 @@ pub fn update_guardian_settings(
         .lock()
         .map_err(|_| crate::error::AppError::Validation("Guardian lock poisoned".into()))?;
     guardian.update_thresholds(settings);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_widget_mode(
+    app: AppHandle,
+    compact: bool,
+    always_on_top: bool,
+) -> AppResult<()> {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(always_on_top);
+        if compact {
+            let _ = window.set_size(tauri::LogicalSize::new(380.0, 270.0));
+        } else {
+            let _ = window.set_size(tauri::LogicalSize::new(1060.0, 720.0));
+        }
+    }
     Ok(())
 }
 

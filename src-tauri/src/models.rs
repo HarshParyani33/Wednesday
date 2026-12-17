@@ -229,9 +229,9 @@ pub struct GuardianSettings {
 impl Default for GuardianSettings {
     fn default() -> Self {
         Self {
-            low_memory_enter_mb: 4096,
-            low_memory_exit_mb: 4352,
-            critical_enter_mb: 2048,
+            low_memory_enter_mb: 1024,
+            low_memory_exit_mb: 1280,
+            critical_enter_mb: 384,
             critical_sustained_samples: 3,
             sample_interval_secs: 10,
         }

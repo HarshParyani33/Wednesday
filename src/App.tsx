@@ -101,11 +101,12 @@ export default function App() {
               type="button"
               onClick={toggleWidgetCompact}
               aria-label="Switch to compact widget"
-              title="Compact Widget"
-              className="rounded-lg border p-1.5"
+              title="Switch to Compact Desktop Widget"
+              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium"
               style={{ borderColor: 'var(--sw-border)' }}
             >
-              <Minimize2 className="h-4 w-4" aria-hidden="true" />
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Widget
             </button>
           </div>
 
