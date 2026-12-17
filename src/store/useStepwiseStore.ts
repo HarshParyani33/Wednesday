@@ -17,6 +17,7 @@ import type {
   SystemTelemetry,
   Task,
   TaskStatus,
+  UpdateTaskInput,
 } from '../types/stepwise';
 
 interface StepwiseState {
@@ -26,6 +27,7 @@ interface StepwiseState {
   reflections: Reflection[];
   dismissedSuggestionIds: string[];
   activeSection: AppSection;
+  focusedTaskId: string | null;
   widgetCompact: boolean;
   widgetAlwaysOnTop: boolean;
   theme: 'dark' | 'light';
@@ -38,6 +40,8 @@ interface StepwiseState {
 
   initialize: () => Promise<void>;
   setActiveSection: (section: AppSection) => void;
+  openTaskInPanel: (taskId: string) => void;
+  clearFocusedTask: () => void;
   toggleWidgetCompact: () => void;
   toggleWidgetAlwaysOnTop: () => void;
   toggleTheme: () => void;
@@ -45,9 +49,13 @@ interface StepwiseState {
   setCurrentEnergy: (energy: EnergyLevel) => void;
   setTelemetry: (telemetry: SystemTelemetry) => void;
   addTask: (input: CreateTaskInput) => Promise<void>;
+  updateTask: (taskId: string, input: UpdateTaskInput) => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
   updateTaskStatus: (taskId: string, status: TaskStatus) => Promise<void>;
   updateTaskBucket: (taskId: string, bucket: ScheduleBucket | null) => Promise<void>;
   addSubtask: (taskId: string, title: string) => Promise<void>;
+  updateSubtask: (taskId: string, subtaskId: string, title: string) => Promise<void>;
+  deleteSubtask: (taskId: string, subtaskId: string) => Promise<void>;
   toggleSubtask: (taskId: string, subtaskId: string) => Promise<void>;
   postponeTask: (taskId: string) => Promise<void>;
   acceptSuggestion: (suggestion: PrioritySuggestion) => Promise<void>;
@@ -74,6 +82,7 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   reflections: [],
   dismissedSuggestionIds: [],
   activeSection: 'home',
+  focusedTaskId: null,
   widgetCompact: false,
   widgetAlwaysOnTop: true,
   theme: 'dark',
@@ -123,6 +132,8 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   },
 
   setActiveSection: (section) => set({ activeSection: section }),
+  openTaskInPanel: (taskId) => set({ activeSection: 'tasks', focusedTaskId: taskId }),
+  clearFocusedTask: () => set({ focusedTaskId: null }),
   toggleWidgetCompact: () =>
     set((s) => {
       const nextCompact = !s.widgetCompact;
@@ -146,6 +157,48 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
   addTask: async (input) => {
     const created = await StepwiseBridge.createTask(input);
     set((s) => ({ tasks: [created, ...s.tasks] }));
+  },
+
+  updateTask: async (taskId, input) => {
+    await StepwiseBridge.updateTask(taskId, input);
+    const now = new Date().toISOString();
+    set((s) => {
+      const updated = s.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              title: input.title.trim(),
+              instructions: input.instructions.trim(),
+              priority: input.priority,
+              energyRequirement: input.energyRequirement,
+              estimatedMinutes: input.estimatedMinutes,
+              plannedDate: input.plannedDate,
+              updatedAt: now,
+            }
+          : t,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.tasks = updated;
+        saveLocalData(local);
+      }
+      return { tasks: updated };
+    });
+  },
+
+  deleteTask: async (taskId) => {
+    await StepwiseBridge.deleteTask(taskId);
+    set((s) => {
+      const updated = s.tasks.filter((t) => t.id !== taskId);
+      const reminders = s.reminders.filter((r) => r.taskId !== taskId);
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.tasks = updated;
+        local.reminders = reminders;
+        saveLocalData(local);
+      }
+      return { tasks: updated, reminders };
+    });
   },
 
   updateTaskStatus: async (taskId, status) => {
@@ -194,6 +247,54 @@ export const useStepwiseStore = create<StepwiseState>((set, get) => ({
     set((s) => {
       const updated = s.tasks.map((t) =>
         t.id === taskId ? { ...t, updatedAt: now, subtasks: [...t.subtasks, created] } : t,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.tasks = updated;
+        saveLocalData(local);
+      }
+      return { tasks: updated };
+    });
+  },
+
+  updateSubtask: async (taskId, subtaskId, title) => {
+    const clean = title.trim();
+    if (!clean) return;
+    await StepwiseBridge.updateSubtask(subtaskId, clean);
+    const now = new Date().toISOString();
+    set((s) => {
+      const updated = s.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              updatedAt: now,
+              subtasks: t.subtasks.map((sub) =>
+                sub.id === subtaskId ? { ...sub, title: clean } : sub,
+              ),
+            }
+          : t,
+      );
+      if (!isTauriRuntime()) {
+        const local = loadLocalData();
+        local.tasks = updated;
+        saveLocalData(local);
+      }
+      return { tasks: updated };
+    });
+  },
+
+  deleteSubtask: async (taskId, subtaskId) => {
+    await StepwiseBridge.deleteSubtask(subtaskId);
+    const now = new Date().toISOString();
+    set((s) => {
+      const updated = s.tasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              updatedAt: now,
+              subtasks: t.subtasks.filter((sub) => sub.id !== subtaskId),
+            }
+          : t,
       );
       if (!isTauriRuntime()) {
         const local = loadLocalData();

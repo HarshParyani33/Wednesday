@@ -11,6 +11,7 @@ use crate::guardian::ResourceGuardian;
 use crate::models::{
     CreateReminderInput, CreateTaskInput, Goal, GuardianSettings, GuardianState,
     PrioritySuggestion, ReconcileReport, Reflection, Reminder, Subtask, SystemTelemetry, Task,
+    UpdateTaskInput,
 };
 use crate::windows::{self, ReminderScheduler, WindowsReminderScheduler};
 
@@ -18,6 +19,7 @@ pub struct AppState {
     pub db: Database,
     pub guardian: Mutex<ResourceGuardian>,
     pub gaming_mode_manual: Mutex<bool>,
+    pub widget_position: Mutex<Option<(i32, i32)>>,
     pub app_data_dir: PathBuf,
 }
 
@@ -262,6 +264,39 @@ pub fn toggle_subtask(state: State<'_, AppState>, subtask_id: String) -> AppResu
 }
 
 #[tauri::command]
+pub fn update_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    input: UpdateTaskInput,
+) -> AppResult<()> {
+    state.db.update_task(&task_id, input)
+}
+
+#[tauri::command]
+pub fn delete_task(state: State<'_, AppState>, task_id: String) -> AppResult<()> {
+    let reminder_ids = state.db.list_reminder_ids_for_task(&task_id)?;
+    let scheduler = WindowsReminderScheduler;
+    for rem_id in reminder_ids {
+        scheduler.cancel(&rem_id)?;
+    }
+    state.db.delete_task(&task_id)
+}
+
+#[tauri::command]
+pub fn update_subtask(
+    state: State<'_, AppState>,
+    subtask_id: String,
+    title: String,
+) -> AppResult<()> {
+    state.db.update_subtask(&subtask_id, &title)
+}
+
+#[tauri::command]
+pub fn delete_subtask(state: State<'_, AppState>, subtask_id: String) -> AppResult<()> {
+    state.db.delete_subtask(&subtask_id)
+}
+
+#[tauri::command]
 pub fn accept_priority_suggestion(
     state: State<'_, AppState>,
     task_id: String,
@@ -421,15 +456,84 @@ pub fn update_guardian_settings(
 #[tauri::command]
 pub fn set_widget_mode(
     app: AppHandle,
+    state: State<'_, AppState>,
     compact: bool,
     always_on_top: bool,
 ) -> AppResult<()> {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(always_on_top);
-        if compact {
-            let _ = window.set_size(tauri::LogicalSize::new(380.0, 270.0));
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let cur_pos = window.outer_position().ok();
+        let cur_size = window.outer_size().ok();
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten());
+
+        let (work_x, work_y, work_w, work_h) = if let Some(m) = monitor {
+            let wa = m.work_area();
+            (
+                wa.position.x,
+                wa.position.y,
+                wa.size.width as i32,
+                wa.size.height as i32,
+            )
         } else {
+            (0, 0, (1920.0 * scale) as i32, (1040.0 * scale) as i32)
+        };
+
+        if compact {
+            let target_w = (340.0 * scale).round() as i32;
+            let target_h = (320.0 * scale).round() as i32;
+            let _ = window.set_decorations(false);
+            let _ = window.set_always_on_top(always_on_top);
+            let _ = window.set_size(tauri::LogicalSize::new(340.0, 320.0));
+
+            let saved = state.widget_position.lock().ok().and_then(|g| *g);
+            let (raw_x, raw_y) = saved.unwrap_or_else(|| {
+                if let (Some(pos), Some(sz)) = (cur_pos, cur_size) {
+                    (
+                        pos.x + sz.width as i32 - target_w,
+                        pos.y + sz.height as i32 - target_h,
+                    )
+                } else {
+                    (
+                        work_x + work_w - target_w - 24,
+                        work_y + work_h - target_h - 24,
+                    )
+                }
+            });
+            let clamped_x = raw_x.clamp(work_x, (work_x + work_w - target_w).max(work_x));
+            let clamped_y = raw_y.clamp(work_y, (work_y + work_h - target_h).max(work_y));
+            let _ = window.set_position(tauri::PhysicalPosition::new(clamped_x, clamped_y));
+        } else {
+            // Save the widget's current position before expanding so collapsing returns here.
+            if let Some(pos) = cur_pos {
+                if let Ok(mut guard) = state.widget_position.lock() {
+                    *guard = Some((pos.x, pos.y));
+                }
+            }
+
+            let target_w = (1060.0 * scale).round() as i32;
+            let target_h = (720.0 * scale).round() as i32;
+            let _ = window.set_decorations(true);
+            let _ = window.set_always_on_top(false);
             let _ = window.set_size(tauri::LogicalSize::new(1060.0, 720.0));
+
+            if let (Some(pos), Some(sz)) = (cur_pos, cur_size) {
+                // Anchor to bottom-right of widget if expanding rightward/downward would clip.
+                let mut next_x = pos.x;
+                let mut next_y = pos.y;
+                if next_x + target_w > work_x + work_w {
+                    next_x = pos.x + sz.width as i32 - target_w;
+                }
+                if next_y + target_h > work_y + work_h {
+                    next_y = pos.y + sz.height as i32 - target_h;
+                }
+                let clamped_x = next_x.clamp(work_x, (work_x + work_w - target_w).max(work_x));
+                let clamped_y = next_y.clamp(work_y, (work_y + work_h - target_h).max(work_y));
+                let _ = window.set_position(tauri::PhysicalPosition::new(clamped_x, clamped_y));
+            }
         }
     }
     Ok(())

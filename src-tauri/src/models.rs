@@ -133,6 +133,17 @@ pub struct CreateTaskInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateTaskInput {
+    pub title: String,
+    pub instructions: String,
+    pub priority: String,
+    pub energy_requirement: String,
+    pub estimated_minutes: Option<i32>,
+    pub planned_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PrioritySuggestion {
     pub id: String,
     pub task_id: String,

@@ -202,6 +202,7 @@ pub fn run() {
                 db,
                 guardian: Mutex::new(ResourceGuardian::new(guardian_settings)),
                 gaming_mode_manual: Mutex::new(false),
+                widget_position: Mutex::new(None),
                 app_data_dir,
             });
 
@@ -321,6 +322,10 @@ pub fn run() {
             commands::postpone_task,
             commands::add_subtask,
             commands::toggle_subtask,
+            commands::update_task,
+            commands::delete_task,
+            commands::update_subtask,
+            commands::delete_subtask,
             commands::accept_priority_suggestion,
             commands::reject_priority_suggestion,
             commands::get_backlog_suggestions,

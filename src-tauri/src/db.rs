@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     CreateReminderInput, CreateTaskInput, Goal, GuardianSettings, Reflection, Reminder, Subtask,
-    Task,
+    Task, UpdateTaskInput,
 };
 
 pub struct Database {
@@ -540,6 +540,95 @@ impl Database {
             params![next, subtask_id],
         )?;
         Ok(next != 0)
+    }
+
+    pub fn update_task(&self, task_id: &str, input: UpdateTaskInput) -> AppResult<()> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(AppError::Validation("Task title cannot be empty".into()));
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute(
+            "UPDATE tasks
+             SET title = ?1, instructions = ?2, priority = ?3, energy_requirement = ?4,
+                 estimated_minutes = ?5, planned_date = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![
+                title,
+                input.instructions.trim(),
+                input.priority,
+                input.energy_requirement,
+                input.estimated_minutes,
+                input.planned_date,
+                now,
+                task_id
+            ],
+        )?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Task {task_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn list_reminder_ids_for_task(&self, task_id: &str) -> AppResult<Vec<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let mut stmt = conn.prepare("SELECT id FROM reminders WHERE task_id = ?1")?;
+        let rows = stmt.query_map(params![task_id], |r| r.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for id in rows {
+            ids.push(id?);
+        }
+        Ok(ids)
+    }
+
+    pub fn delete_task(&self, task_id: &str) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute("DELETE FROM tasks WHERE id = ?1", params![task_id])?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Task {task_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn update_subtask(&self, subtask_id: &str, title: &str) -> AppResult<()> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Err(AppError::Validation("Subtask title cannot be empty".into()));
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute(
+            "UPDATE subtasks SET title = ?1 WHERE id = ?2",
+            params![clean, subtask_id],
+        )?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Subtask {subtask_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn delete_subtask(&self, subtask_id: &str) -> AppResult<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Validation("Database lock poisoned".into()))?;
+        let rows = conn.execute("DELETE FROM subtasks WHERE id = ?1", params![subtask_id])?;
+        if rows == 0 {
+            return Err(AppError::NotFound(format!("Subtask {subtask_id}")));
+        }
+        Ok(())
     }
 
     pub fn reject_priority_suggestion(
@@ -1350,5 +1439,67 @@ mod tests {
         assert_eq!(tasks[0].title, "Legacy Task");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn update_and_delete_task_and_subtasks_persist_cleanly() {
+        let tmp = std::env::temp_dir().join(format!("wednesday_crud_{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).expect("open db");
+
+        let task = db
+            .create_task(CreateTaskInput {
+                title: "Initial".into(),
+                description: None,
+                instructions: Some("Step A".into()),
+                priority: Some("Low".into()),
+                status: None,
+                schedule_bucket: None,
+                deadline: None,
+                planned_date: Some("2026-12-17".into()),
+                estimated_minutes: Some(15),
+                energy_requirement: Some("Low".into()),
+                notes: None,
+            })
+            .expect("create task");
+
+        let sub = db.add_subtask(&task.id, "Sub 1").expect("add subtask");
+        db.update_subtask(&sub.id, "Sub 1 edited")
+            .expect("update subtask");
+        db.create_reminder(CreateReminderInput {
+            task_id: Some(task.id.clone()),
+            title: "Task reminder".into(),
+            kind: "OneTime".into(),
+            trigger_at: "2026-12-18T10:00:00Z".into(),
+            recurrence_rule: None,
+        })
+        .expect("create reminder");
+
+        db.update_task(
+            &task.id,
+            UpdateTaskInput {
+                title: "Updated".into(),
+                instructions: "Step B".into(),
+                priority: "High".into(),
+                energy_requirement: "High".into(),
+                estimated_minutes: Some(45),
+                planned_date: Some("2026-12-18".into()),
+            },
+        )
+        .expect("update task");
+
+        let listed = db.list_tasks().expect("list");
+        assert_eq!(listed[0].title, "Updated");
+        assert_eq!(listed[0].priority, "High");
+        assert_eq!(listed[0].planned_date.as_deref(), Some("2026-12-18"));
+        assert_eq!(listed[0].subtasks[0].title, "Sub 1 edited");
+
+        db.delete_subtask(&sub.id).expect("delete subtask");
+        assert!(db.list_tasks().expect("list")[0].subtasks.is_empty());
+
+        db.delete_task(&task.id).expect("delete task");
+        assert!(db.list_tasks().expect("list").is_empty());
+        assert!(db.list_reminders().expect("reminders").is_empty());
+
+        let _ = std::fs::remove_file(tmp);
     }
 }

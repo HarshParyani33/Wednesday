@@ -67,6 +67,15 @@ export interface CreateTaskInput {
   notes?: string;
 }
 
+export interface UpdateTaskInput {
+  title: string;
+  instructions: string;
+  priority: Priority;
+  energyRequirement: EnergyLevel;
+  estimatedMinutes: number | null;
+  plannedDate: string | null;
+}
+
 export interface PrioritySuggestion {
   id: string;
   taskId: string;

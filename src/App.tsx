@@ -13,6 +13,7 @@ import {
 import { BacklogPanel } from './components/BacklogPanel';
 import { CompactWidget } from './components/CompactWidget';
 import { GoalsPanel, ProgressPanel } from './components/GoalsAndProgressPanel';
+import { HomeDashboard } from './components/HomeDashboard';
 import { SchedulerPanel } from './components/SchedulerPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TaskListPanel } from './components/TaskListPanel';
@@ -40,8 +41,6 @@ export default function App() {
   const theme = useStepwiseStore((s) => s.theme);
   const telemetry = useStepwiseStore((s) => s.telemetry);
   const setTelemetry = useStepwiseStore((s) => s.setTelemetry);
-  const tasks = useStepwiseStore((s) => s.tasks);
-  const getRecommendedTask = useStepwiseStore((s) => s.getRecommendedTask);
   const getPendingSuggestions = useStepwiseStore((s) => s.getPendingSuggestions);
 
   useEffect(() => {
@@ -67,16 +66,14 @@ export default function App() {
     return (
       <div
         data-low-resource={lowResource ? 'true' : 'false'}
-        className={`${rootClass} flex items-center justify-center p-4`}
+        className={`${rootClass} h-screen w-screen overflow-hidden`}
       >
         <CompactWidget />
       </div>
     );
   }
 
-  const recommended = getRecommendedTask();
   const pendingSuggestions = getPendingSuggestions();
-  const completedCount = tasks.filter((t) => t.status === 'Completed').length;
 
   return (
     <div
@@ -160,68 +157,7 @@ export default function App() {
 
       <main className="flex-1 p-5 md:p-7">
         <div className="mx-auto max-w-4xl">
-          {activeSection === 'home' && (
-            <div className="space-y-4">
-              <div
-                className="rounded-xl border p-5"
-                style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
-              >
-                <p
-                  className="text-xs font-medium uppercase tracking-wider"
-                  style={{ color: 'var(--sw-accent)' }}
-                >
-                  Recommended Next Step
-                </p>
-                {recommended ? (
-                  <div className="mt-2">
-                    <h2 className="text-lg font-semibold">{recommended.title}</h2>
-                    {recommended.instructions && (
-                      <p
-                        className="mt-1.5 whitespace-pre-line text-sm"
-                        style={{ color: 'var(--sw-muted)' }}
-                      >
-                        {recommended.instructions}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="mt-2 text-sm" style={{ color: 'var(--sw-muted)' }}>
-                    All caught up! Add a small task when you are ready.
-                  </p>
-                )}
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div
-                  className="rounded-xl border p-4"
-                  style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
-                >
-                  <p className="text-xs" style={{ color: 'var(--sw-muted)' }}>
-                    Total Tasks
-                  </p>
-                  <p className="mt-1 text-xl font-semibold">{tasks.length}</p>
-                </div>
-                <div
-                  className="rounded-xl border p-4"
-                  style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
-                >
-                  <p className="text-xs" style={{ color: 'var(--sw-muted)' }}>
-                    Completed
-                  </p>
-                  <p className="mt-1 text-xl font-semibold">{completedCount}</p>
-                </div>
-                <div
-                  className="rounded-xl border p-4"
-                  style={{ backgroundColor: 'var(--sw-surface)', borderColor: 'var(--sw-border)' }}
-                >
-                  <p className="text-xs" style={{ color: 'var(--sw-muted)' }}>
-                    Backlog Suggestions
-                  </p>
-                  <p className="mt-1 text-xl font-semibold">{pendingSuggestions.length}</p>
-                </div>
-              </div>
-            </div>
-          )}
+          {activeSection === 'home' && <HomeDashboard />}
 
           {activeSection === 'tasks' && <TaskListPanel />}
           {activeSection === 'backlog' && <BacklogPanel />}

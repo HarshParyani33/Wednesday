@@ -15,6 +15,7 @@ import {
   type SystemTelemetry,
   type Task,
   type TaskStatus,
+  type UpdateTaskInput,
 } from '../types/stepwise';
 
 export function isTauriRuntime(): boolean {
@@ -264,6 +265,30 @@ export const StepwiseBridge = {
       return invoke<boolean>('toggle_subtask', { subtaskId });
     }
     return true;
+  },
+
+  async updateTask(taskId: string, input: UpdateTaskInput): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('update_task', { taskId, input });
+    }
+  },
+
+  async deleteTask(taskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_task', { taskId });
+    }
+  },
+
+  async updateSubtask(subtaskId: string, title: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('update_subtask', { subtaskId, title });
+    }
+  },
+
+  async deleteSubtask(subtaskId: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke('delete_subtask', { subtaskId });
+    }
   },
 
   async acceptPrioritySuggestion(
