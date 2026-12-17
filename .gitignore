@@ -5,6 +5,8 @@ node_modules/
 dist/
 dist-ssr/
 src-tauri/target/
+app/pace.exe
+app/wednesday.exe
 
 # Local databases & backups
 *.db
